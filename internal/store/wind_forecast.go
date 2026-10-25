@@ -162,7 +162,7 @@ func (s *Store) WindForecastModelAlreadyFetched(windguruID int, forecastDate tim
 func (s *Store) ListWindForecastByLocation(location string, forecastDate time.Time) ([]models.WindForecastRow, error) {
 	date := forecastDate.Format("2006-01-02")
 	rows, err := s.DB.Query(`
-		SELECT forecast_date, location, windguru_id, id_model, model, period, wind, gust, wind_dir, temp
+		SELECT forecast_date, location, windguru_id, id_model, model, period, wind, gust, wind_dir, temp, fetched_at
 		FROM wind_forecast
 		WHERE location = ? AND forecast_date = ?
 		ORDER BY model, id_model, period`, location, date)
@@ -183,7 +183,7 @@ func (s *Store) ListWindForecastByLocationFrom(location string, fromDate time.Ti
 func (s *Store) ListWindForecastByLocationRange(location string, fromDate, toDate time.Time) ([]models.WindForecastRow, error) {
 	from := fromDate.Format("2006-01-02")
 	query := `
-		SELECT forecast_date, location, windguru_id, id_model, model, period, wind, gust, wind_dir, temp
+		SELECT forecast_date, location, windguru_id, id_model, model, period, wind, gust, wind_dir, temp, fetched_at
 		FROM wind_forecast
 		WHERE location = ? AND forecast_date >= ?`
 	args := []any{location, from}
@@ -222,7 +222,7 @@ func (s *Store) ListHighGustForecasts(locations []string, fromDate, toDate time.
 	from := fromDate.Format("2006-01-02")
 	to := toDate.Format("2006-01-02")
 	query := `
-		SELECT forecast_date, location, windguru_id, id_model, model, period, wind, gust, wind_dir, temp
+		SELECT forecast_date, location, windguru_id, id_model, model, period, wind, gust, wind_dir, temp, fetched_at
 		FROM wind_forecast
 		WHERE forecast_date >= ? AND forecast_date <= ? AND gust >= ? AND location IN (`
 	args := []any{from, to, minGust}
@@ -285,7 +285,7 @@ func (s *Store) LatestWindForecastDate(windguruID int) (*time.Time, error) {
 func (s *Store) ListWindForecast(windguruID int, forecastDate time.Time, idModel int) ([]models.WindForecastRow, error) {
 	date := forecastDate.Format("2006-01-02")
 	query := `
-		SELECT forecast_date, location, windguru_id, id_model, model, period, wind, gust, wind_dir, temp
+		SELECT forecast_date, location, windguru_id, id_model, model, period, wind, gust, wind_dir, temp, fetched_at
 		FROM wind_forecast
 		WHERE windguru_id = ? AND forecast_date = ?`
 	args := []any{windguruID, date}
@@ -309,7 +309,7 @@ func scanWindForecastRows(rows *sql.Rows) ([]models.WindForecastRow, error) {
 		var r models.WindForecastRow
 		var wind, gust, dir, temp sql.NullFloat64
 		if err := rows.Scan(&r.ForecastDate, &r.Location, &r.WindguruID, &r.IDModel, &r.Model, &r.Period,
-			&wind, &gust, &dir, &temp); err != nil {
+			&wind, &gust, &dir, &temp, &r.FetchedAt); err != nil {
 			return nil, err
 		}
 		if wind.Valid {

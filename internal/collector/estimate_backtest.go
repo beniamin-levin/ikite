@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/ben/ikite-go/internal/estimate"
+	"github.com/ben/ikite-go/internal/models"
 )
 
 // backtestScore accumulates how one calibration method did over held-out hours.
@@ -128,7 +129,7 @@ func (s *EstimateService) Backtest(w io.Writer, now time.Time, days int) error {
 		if err != nil {
 			return fmt.Errorf("%s archive: %w", sp.ID, err)
 		}
-		saved := groupForecasts(past)
+		saved := groupForecasts(models.FreshForecasts(past, today))
 		history := pairHistory(obs, saved)
 		if len(history) == 0 {
 			continue

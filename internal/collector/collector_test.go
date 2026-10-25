@@ -102,3 +102,20 @@ func TestMergeMissingModelsBorrowsOnlyWithheldModels(t *testing.T) {
 		}
 	}
 }
+
+func TestDropRepeatedHours(t *testing.T) {
+	tz, _ := time.LoadLocation("Asia/Jerusalem")
+	w1, w2 := 5.0, 6.0
+	// 25 Oct 2026 01:00 occurs twice in Israel: 22:00 and 23:00 UTC.
+	first := time.Date(2026, 10, 24, 22, 0, 0, 0, time.UTC).In(tz)
+	second := time.Date(2026, 10, 24, 23, 0, 0, 0, time.UTC).In(tz)
+	rows := []models.WindForecastRow{
+		{IDModel: 3, Period: first, Wind: &w1},
+		{IDModel: 3, Period: second, Wind: &w2},
+		{IDModel: 117, Period: second, Wind: &w2},
+	}
+	got := dropRepeatedHours(rows)
+	if len(got) != 2 || *got[0].Wind != w1 || got[1].IDModel != 117 {
+		t.Fatalf("got %+v", got)
+	}
+}

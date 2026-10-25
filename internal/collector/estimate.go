@@ -109,6 +109,9 @@ func (s *EstimateService) runSpot(spot string, today, now time.Time, backfillDay
 		return 0, fmt.Errorf("forecasts: %w", err)
 	}
 
+	past = models.FreshForecasts(past, today)
+	future = models.FreshForecasts(future, today)
+
 	pastByHour := groupForecasts(past)
 	calHours := pastByHour
 	if setup.archive {

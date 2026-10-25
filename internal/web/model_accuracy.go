@@ -320,6 +320,7 @@ func (s *Server) modelAccuracyFor(ctx context.Context, spot string, now time.Tim
 			if err != nil {
 				return nil, err
 			}
+			fc = models.FreshForecasts(fc, today)
 			acc := scoreModels(obs, append(fc, estimateAsForecast(est)...), accuracyFromHour, accuracyToHour)
 			acc.EstCoverage, acc.EstCoverageHours = estimateCoverage(obs, est)
 			view = buildAccuracyView(acc)

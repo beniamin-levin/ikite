@@ -106,6 +106,38 @@ type WindForecastRow struct {
 	Gust         *float64
 	WindDir      *float64
 	Temp         *float64
+	// FetchedAt is when the forecast was downloaded; zero when the query did
+	// not load it.
+	FetchedAt time.Time
+}
+
+// staleForecastLead is how long before the day it forecasts (or before today,
+// for later days) a forecast may have been fetched and still count. The evening
+// Open-Meteo run (~18:30) covers the next day; the 07:00 Windguru fetch of the
+// day before does not.
+const staleForecastLead = 12 * time.Hour
+
+// FreshForecasts drops rows left over from an old fetch: a day's forecast that
+// was never replaced because later fetches failed. From 22 to 25 Oct 2026 the
+// Windguru fetch failed every morning and the estimate blended 1–4 day old
+// forecasts as if they were that morning's. today is midnight of the current
+// day in the site's timezone.
+func FreshForecasts(rows []WindForecastRow, today time.Time) []WindForecastRow {
+	out := rows[:0:0]
+	for _, r := range rows {
+		if r.FetchedAt.IsZero() {
+			out = append(out, r)
+			continue
+		}
+		ref := time.Date(r.Period.Year(), r.Period.Month(), r.Period.Day(), 0, 0, 0, 0, today.Location())
+		if ref.After(today) {
+			ref = today
+		}
+		if !r.FetchedAt.Before(ref.Add(-staleForecastLead)) {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // ValidForecastHours are allowed AI forecast start/stop hours (0–24).

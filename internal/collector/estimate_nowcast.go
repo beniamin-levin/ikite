@@ -135,7 +135,7 @@ func (s *EstimateService) nowcastSpot(spot string, today, last, now time.Time) (
 	if err != nil {
 		return 0, fmt.Errorf("forecasts: %w", err)
 	}
-	byHour := groupForecasts(past)
+	byHour := groupForecasts(models.FreshForecasts(past, today))
 	cal := fitBeforeWith(pairHistory(obs, byHour), today, setup)
 
 	var rows []models.WindEstimate
@@ -245,7 +245,7 @@ func (s *EstimateService) NowcastBacktest(w io.Writer, now time.Time, days int) 
 		if err != nil {
 			return fmt.Errorf("%s forecasts: %w", sp.ID, err)
 		}
-		byHour := groupForecasts(past)
+		byHour := groupForecasts(models.FreshForecasts(past, today))
 		history := pairHistory(obs, byHour)
 		obsBy := map[string]models.ObservedHour{}
 		dead := deadMeterDays(obs)
