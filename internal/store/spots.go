@@ -142,10 +142,10 @@ func (s *Store) InsertWindguruSpot(name string, wgStationID int) (*models.Spot, 
 
 func (s *Store) UpdateSpotSchedule(id string, interval, startHour, endHour int) error {
 	interval = models.NormalizeCollectInterval(interval)
-	startHour = models.NormalizeCollectHour(startHour, 8)
+	startHour = models.NormalizeCollectHour(startHour, 7)
 	endHour = models.NormalizeCollectHour(endHour, 22)
 	if startHour > endHour {
-		startHour, endHour = 8, 22
+		startHour, endHour = 7, 22
 	}
 	_, err := s.DB.Exec(`
 		UPDATE spots
@@ -377,7 +377,7 @@ func scanSpot(row spotScanner) (models.Spot, error) {
 	sp.Visible = visible != 0
 	sp.Collect = collect != 0
 	sp.CollectIntervalMin = models.NormalizeCollectInterval(sp.CollectIntervalMin)
-	sp.CollectStartHour = models.NormalizeCollectHour(sp.CollectStartHour, 8)
+	sp.CollectStartHour = models.NormalizeCollectHour(sp.CollectStartHour, 7)
 	sp.CollectEndHour = models.NormalizeCollectHour(sp.CollectEndHour, 22)
 	return sp, nil
 }

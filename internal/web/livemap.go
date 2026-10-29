@@ -11,7 +11,7 @@ import (
 )
 
 // liveMapMaxAge is how old a reading may be and still show. Spots are
-// collected 08:00–22:00, so the evening's last reading still shows (dimmed)
+// collected 07:00–22:00, so the evening's last reading still shows (dimmed)
 // the next morning until the meter wakes up; an older one shows as no reading.
 const liveMapMaxAge = 36 * time.Hour
 

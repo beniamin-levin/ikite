@@ -226,7 +226,7 @@ const VisibleCollectGridMin = 5
 
 // ShouldCollectAt reports whether a reading should be collected now.
 // Start hour is inclusive; stop hour is exclusive (stop 22 → no collection from 22:00).
-// Example: start 8 / stop 22 → 08:00:00 through 21:59:59.
+// Example: start 7 / stop 22 → 07:00:00 through 21:59:59.
 func (sp Spot) ShouldCollectAt(now time.Time, lastCollect time.Time) (bool, string) {
 	if reason := sp.CollectSkipReason(now); reason != "" {
 		return false, reason

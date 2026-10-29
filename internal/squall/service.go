@@ -198,7 +198,7 @@ func frameRow(at, now time.Time, path, rel string, sc Scan) store.SquallFrame {
 }
 
 // upwindReporting reports whether Bat Galim or Shavei Tzion has sent a reading
-// in the last 15 minutes. They are collected 08:00–22:00, so a dawn squall
+// in the last 15 minutes. They are collected 07:00–22:00, so a dawn squall
 // (2026-10-18, 06:48) gets no gust-front alert and the radar alert must not
 // promise one.
 func (s *Service) upwindReporting(now time.Time) bool {
