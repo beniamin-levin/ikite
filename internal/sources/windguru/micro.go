@@ -3,8 +3,6 @@ package windguru
 import (
 	"bufio"
 	"fmt"
-	"io"
-	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
@@ -69,30 +67,23 @@ func (c *ForecastClient) FetchSpotForecastsMicro(spotID int, forecastDate time.T
 }
 
 func (c *ForecastClient) fetchMicro(url string) ([]byte, error) {
-	if c.Proxy != nil && c.Proxy.URL != "" {
-		body, err := c.Proxy.Get(url, map[string]string{
-			"Accept":     "text/html,text/plain,*/*",
-			"User-Agent": "Mozilla/5.0 (compatible; ikite-go/1.0)",
-		})
-		if err == nil && len(body) > 0 {
-			snippet := string(body)
-			if len(snippet) > 200 {
-				snippet = snippet[:200]
-			}
-			if !strings.Contains(snippet, "Access Denied") {
-				return body, nil
-			}
-		}
-	}
-	resp, err := http.Get(url)
+	// Windguru is only ever fetched through the proxy, never directly, so the
+	// server's own IP is never exposed to Windguru (and cannot get blocked).
+	body, err := proxyGet(c.Proxy, url, map[string]string{
+		"Accept":     "text/html,text/plain,*/*",
+		"User-Agent": "Mozilla/5.0 (compatible; ikite-go/1.0)",
+	})
 	if err != nil {
 		return nil, fmt.Errorf("micro forecast: %w", err)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("micro forecast: HTTP %s", resp.Status)
+	snippet := string(body)
+	if len(snippet) > 200 {
+		snippet = snippet[:200]
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if len(body) == 0 || strings.Contains(snippet, "Access Denied") {
+		return nil, fmt.Errorf("micro forecast: blocked or empty response")
+	}
+	return body, nil
 }
 
 // ParseMicroForecast parses micro.windguru.cz plain-text multi-model output.

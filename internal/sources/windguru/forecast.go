@@ -70,7 +70,7 @@ func (c *ForecastClient) FetchSpotForecasts(spotID int, forecastDate time.Time, 
 }
 
 func (c *ForecastClient) fetchSpotForecastsJSON(spotID int, forecastDate time.Time, loc *time.Location) ([]models.WindForecastRow, error) {
-	spotBody, err := c.Proxy.Get(forecastSpotURL(spotID), wgHeaders(false))
+	spotBody, err := proxyGet(c.Proxy, forecastSpotURL(spotID), wgHeaders(false))
 	if err != nil {
 		return nil, fmt.Errorf("forecast_spot %d: %w", spotID, err)
 	}
@@ -117,7 +117,7 @@ func (c *ForecastClient) fetchSpotForecastsJSON(spotID int, forecastDate time.Ti
 }
 
 func (c *ForecastClient) fetchModel(spotID int, mr modelRun, loc *time.Location) ([]models.WindForecastRow, error) {
-	body, err := c.Proxy.Get(forecastModelURL(spotID, mr), wgHeaders(true))
+	body, err := proxyGet(c.Proxy, forecastModelURL(spotID, mr), wgHeaders(true))
 	if err != nil {
 		return nil, fmt.Errorf("forecast model %d spot %d: %w", mr.IDModel, spotID, err)
 	}

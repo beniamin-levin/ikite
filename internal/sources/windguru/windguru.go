@@ -54,12 +54,21 @@ type weatherResp struct {
 	} `json:"weather"`
 }
 
+// proxyGet fetches a Windguru URL through the proxy only. A missing proxy or
+// "direct" mode is an error, so the server never contacts Windguru itself.
+func proxyGet(p *begetproxy.Client, url string, headers map[string]string) ([]byte, error) {
+	if p == nil || p.URL == "" || p.URL == "direct" {
+		return nil, fmt.Errorf("windguru: proxy not configured (direct fetch is not allowed)")
+	}
+	return p.Get(url, headers)
+}
+
 func stationURL(stationID int) string {
 	return fmt.Sprintf("https://www.windguru.net/int/iapi.php?q=station&id_station=%d&weather=false", stationID)
 }
 
 func (c *Client) Fetch(stationID int) (*models.WindReading, string, error) {
-	body, err := c.Proxy.Get(stationURL(stationID), wgHeaders(true))
+	body, err := proxyGet(c.Proxy, stationURL(stationID), wgHeaders(true))
 	if err != nil {
 		return nil, string(body), err
 	}
