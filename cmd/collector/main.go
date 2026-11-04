@@ -37,9 +37,13 @@ func main() {
 	}
 	defer sqlDB.Close()
 
+	// Windguru only through the proxy so the server's own IP never gets
+	// blocked there. surfo (KY) and windometer (KH) answer the server
+	// directly, so they do not depend on the proxy being up.
 	proxy := begetproxy.New(cfg.BegetProxyURL, cfg.BegetProxySecret)
+	direct := begetproxy.New("direct", "")
 
-	ky := kyhistory.New(proxy, cfg.KYHistoryURL)
+	ky := kyhistory.New(direct, cfg.KYHistoryURL)
 	ky.Log = log
 
 	svc := &collector.Service{
@@ -47,7 +51,7 @@ func main() {
 		Store:    store.New(sqlDB),
 		WG:       windguru.New(proxy),
 		KY:       ky,
-		KH:       windometer.New(proxy, cfg.WindometerLiveURL),
+		KH:       windometer.New(direct, cfg.WindometerLiveURL),
 		Telegram: telegram.New(cfg.TelegramAlertToken, cfg.TelegramAlertChatID),
 		Log:      log,
 	}
