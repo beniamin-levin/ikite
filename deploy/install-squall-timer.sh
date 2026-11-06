@@ -27,6 +27,18 @@ Environment=SQUALL_ARCHIVE_DIR=${ARCHIVE}
 ExecStart=${INSTALL}/bin/squall
 # A post-storm replay can take a while; never let one run pile onto the next.
 TimeoutStartSec=15min
+# The VM has 1 GB for everything: a replay must never push the web server into
+# swap. Go collects early near GOMEMLIMIT; the cgroup throttles at MemoryHigh
+# and kills at MemoryMax (the analysis then retries an hour later).
+Environment=GOMEMLIMIT=150MiB
+MemoryHigh=200M
+MemoryMax=300M
+MemorySwapMax=0
+# The site comes first: alerts are light, replays wait their turn.
+Nice=10
+CPUWeight=20
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
 UNIT
 
 sudo tee /etc/systemd/system/ikite-squall.timer >/dev/null <<'UNIT'

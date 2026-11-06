@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -19,6 +20,9 @@ import (
 const (
 	paramsKey = "squall_params"
 	reviewKey = "squall_review_day"
+	// analyseTryKey + event id: when its analysis was last started.
+	analyseTryKey = "squall_analyse_try_"
+	analyseRetry  = time.Hour
 	// spotLoc is the meter the alerts are for.
 	spotLoc = "kh"
 	// Alerts are for kiting: daylight hours only. Frames are archived and storms
@@ -359,6 +363,17 @@ func (s *Service) eventStep(now time.Time) error {
 		if e.EndAt == nil && now.Sub(e.StartAt) < 2*time.Hour {
 			continue // still blowing
 		}
+		// An analysis that fails or is killed must not rerun every minute: the
+		// replay is heavy. Note the attempt first and retry at most hourly.
+		tryKey := fmt.Sprintf("%s%d", analyseTryKey, e.ID)
+		if last, _ := s.Store.GetSetting(tryKey); last != "" {
+			if t, err := time.ParseInLocation(time.DateTime, last, s.TZ); err == nil && now.Sub(t) < analyseRetry {
+				continue
+			}
+		}
+		if err := s.Store.SetSetting(tryKey, now.Format(time.DateTime)); err != nil {
+			return err
+		}
 		if err := s.analyse(now, e); err != nil {
 			return fmt.Errorf("analyse %s: %w", e.StartAt.Format("2006-01-02 15:04"), err)
 		}
@@ -401,12 +416,20 @@ func (s *Service) replay(from, to time.Time) ([]ReplayFrame, []LightningSample, 
 		if f.AvailAt.Sub(f.FrameAt) > 15*time.Minute {
 			f.AvailAt = f.FrameAt.Add(10 * time.Minute)
 		}
+		// The motion the live run measured when the frame came in: the same
+		// MeasureMotion on the same pair of frames, without redoing it here.
+		if r.MotionOK && r.SpeedKmh != nil && r.HeadingDeg != nil {
+			f.Motion = storedMotion(*r.SpeedKmh, *r.HeadingDeg)
+		}
+		// Keep only the rain analysis can use (every threshold is >= motionDBZ),
+		// not the full grid: thousands of full grids do not fit in memory.
 		if r.MaxDBZ >= motionDBZ {
-			f.Grid = s.loadGrid(r.PNGFile)
+			if g := s.loadGrid(r.PNGFile); g != nil {
+				f.Sparse = g.Sparse(motionDBZ)
+			}
 		}
 		out = append(out, f)
 	}
-	LinkMotion(out, s.geo())
 	return out, samples, nil
 }
 
@@ -984,4 +1007,40 @@ func (s *Service) imsThunderNote(now time.Time) string {
 		}
 	}
 	return ""
+}
+
+// DryTune replays the tuning window and re-fits the rules exactly as after a
+// storm, but saves and sends nothing. It reports what the replay costs, to
+// check it stays light on the 1 GB server.
+func (s *Service) DryTune(now time.Time) error {
+	now = now.In(s.TZ)
+	start := time.Now()
+	frames, lightning, err := s.replay(now.AddDate(0, 0, -tuneDays), now)
+	if err != nil {
+		return err
+	}
+	loaded := time.Since(start)
+	rainy, kept := 0, 0
+	for _, f := range frames {
+		if f.Sparse != nil {
+			rainy++
+			kept += len(f.Sparse.idx)
+		}
+	}
+	from := now
+	if len(frames) > 0 {
+		from = frames[0].FrameAt
+	}
+	storms, leadKms, speeds, err := s.stormHistory(now, from, store.SquallEvent{})
+	if err != nil {
+		return err
+	}
+	res := Tune(frames, lightning, storms, s.Params(), leadKms, speeds, s.geo())
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	s.Log.Info("squall dry tune", "frames", len(frames), "rainy", rainy, "kept_px", kept,
+		"lightning", len(lightning), "storms", len(storms), "load_s", round1(loaded.Seconds()),
+		"total_s", round1(time.Since(start).Seconds()), "heap_mb", ms.HeapAlloc>>20, "sys_mb", ms.Sys>>20,
+		"changed", res.Changed, "diff", Diff(res.Before, res.After))
+	return nil
 }

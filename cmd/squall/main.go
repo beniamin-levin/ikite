@@ -20,6 +20,7 @@ import (
 func main() {
 	backfillFrom := flag.String("backfill-lightning-from", "", "store lightning frames from this local time (2006-01-02T15:04) instead of a normal run")
 	backfillTo := flag.String("backfill-lightning-to", "", "…until this local time")
+	dryTune := flag.Bool("dry-tune", false, "replay the tuning window and re-fit the rules without saving or sending anything; log the cost")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -60,6 +61,13 @@ func main() {
 		n, err := svc.BackfillLightning(from, to, time.Now().In(cfg.Timezone))
 		log.Info("lightning backfill", "frames", n, "err", err)
 		if err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if *dryTune {
+		if err := svc.DryTune(time.Now()); err != nil {
+			log.Error("dry tune", "err", err)
 			os.Exit(1)
 		}
 		return

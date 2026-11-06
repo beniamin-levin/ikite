@@ -3,6 +3,7 @@ package squall
 import (
 	"math"
 	"sort"
+	"sync"
 )
 
 // Params are the tunable rules. They live in settings ("squall_params") and are
@@ -170,10 +171,32 @@ func Analyse(g *Grid, mo Motion, p Params, geo Geometry) Scan {
 	p = p.Sane()
 	sc := Scan{Motion: mo}
 	rangePx := scanRangeKm / geo.KmPerPx
-	seen := make([]bool, g.W*g.H)
+	// Replays call this hundreds of thousands of times: reuse the seen buffer
+	// and clear only what the flood fills marked (every marked pixel ends up
+	// in some cell's pixels, kept or dropped).
+	seen := getSeen(g.W * g.H)
+	var dropped [][]int
+	defer func() {
+		for _, c := range sc.Cells {
+			for _, i := range c.pixels {
+				seen[i] = false
+			}
+		}
+		for _, px := range dropped {
+			for _, i := range px {
+				seen[i] = false
+			}
+		}
+		putSeen(seen)
+	}()
 	for _, i := range g.rainIdx() {
-		x, y := int(i)%g.W, int(i)/g.W
 		d := int(g.DBZ[i])
+		// Most rain is light and cannot change the result: skip it before
+		// the (costly) range check.
+		if d <= sc.MaxDBZ && (d < p.DBZ || seen[i]) {
+			continue
+		}
+		x, y := int(i)%g.W, int(i)/g.W
 		if math.Hypot(float64(x)-geo.TX, float64(y)-geo.TY) > rangePx {
 			continue
 		}
@@ -187,6 +210,8 @@ func Analyse(g *Grid, mo Motion, p Params, geo Geometry) Scan {
 			sc.StrongPx += c.Px
 			project(&c, g, mo, p, geo)
 			sc.Cells = append(sc.Cells, c)
+		} else {
+			dropped = append(dropped, c.pixels)
 		}
 	}
 	sort.Slice(sc.Cells, func(i, j int) bool { return sc.Cells[i].DistKm < sc.Cells[j].DistKm })
@@ -200,6 +225,35 @@ func Analyse(g *Grid, mo Motion, p Params, geo Geometry) Scan {
 		}
 	}
 	return sc
+}
+
+// A small free list of seen buffers. Not a sync.Pool: that empties at every
+// GC, and a replay would then keep reallocating 256 KB buffers.
+var (
+	seenMu   sync.Mutex
+	seenFree [][]bool
+)
+
+// getSeen returns an all-false buffer of n flags.
+func getSeen(n int) []bool {
+	seenMu.Lock()
+	defer seenMu.Unlock()
+	for k := len(seenFree) - 1; k >= 0; k-- {
+		if b := seenFree[k]; len(b) == n {
+			seenFree = append(seenFree[:k], seenFree[k+1:]...)
+			return b
+		}
+	}
+	return make([]bool, n)
+}
+
+// putSeen returns a cleared buffer to the free list.
+func putSeen(b []bool) {
+	seenMu.Lock()
+	defer seenMu.Unlock()
+	if len(seenFree) < 4 {
+		seenFree = append(seenFree, b)
+	}
 }
 
 func floodCell(g *Grid, x0, y0, minDBZ int, seen []bool, geo Geometry) Cell {

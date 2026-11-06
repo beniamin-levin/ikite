@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"image"
 	"image/color"
 	"image/png"
 	"io"
@@ -146,6 +147,34 @@ func Decode(pngBytes []byte) (*Grid, error) {
 	if err != nil {
 		return nil, fmt.Errorf("decode radar png: %w", err)
 	}
+	// RainViewer tiles decode as NRGBA: read the pixels directly, which is
+	// many times faster than im.At with a colour conversion per pixel.
+	if n, ok := im.(*image.NRGBA); ok {
+		return decodeNRGBA(n), nil
+	}
+	return decodeImage(im), nil
+}
+
+func decodeNRGBA(n *image.NRGBA) *Grid {
+	b := n.Bounds()
+	g := &Grid{W: b.Dx(), H: b.Dy(), DBZ: make([]int8, b.Dx()*b.Dy())}
+	for y := 0; y < g.H; y++ {
+		off := n.PixOffset(b.Min.X, b.Min.Y+y)
+		row := n.Pix[off : off+4*g.W]
+		for x := 0; x < g.W; x++ {
+			px := row[4*x : 4*x+4 : 4*x+4]
+			if px[3] != 255 {
+				continue
+			}
+			if d, ok := universalBlue[uint32(px[0])<<16|uint32(px[1])<<8|uint32(px[2])]; ok {
+				g.DBZ[y*g.W+x] = int8(d)
+			}
+		}
+	}
+	return g
+}
+
+func decodeImage(im image.Image) *Grid {
 	b := im.Bounds()
 	g := &Grid{W: b.Dx(), H: b.Dy(), DBZ: make([]int8, b.Dx()*b.Dy())}
 	for y := 0; y < g.H; y++ {
@@ -159,7 +188,7 @@ func Decode(pngBytes []byte) (*Grid, error) {
 			}
 		}
 	}
-	return g, nil
+	return g
 }
 
 // Geometry converts between tile pixels and km from the target.

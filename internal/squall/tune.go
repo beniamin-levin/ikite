@@ -32,8 +32,20 @@ const (
 // ReplayFrame is a stored frame ready to be re-analysed.
 type ReplayFrame struct {
 	FrameAt, AvailAt time.Time
-	Grid             *Grid // nil when the frame was dry
+	Grid             *Grid       // nil when the frame was dry (or kept as Sparse)
+	Sparse           *SparseGrid // the archived frame's rain, in replays
 	Motion           Motion
+}
+
+// hasRain reports whether the frame has rain to analyse.
+func (f *ReplayFrame) hasRain() bool { return f.Grid != nil || f.Sparse != nil }
+
+// analyse runs Analyse on whichever form the frame's rain is kept in.
+func (f *ReplayFrame) analyse(p Params, geo Geometry) Scan {
+	if f.Grid != nil {
+		return Analyse(f.Grid, f.Motion, p, geo)
+	}
+	return f.Sparse.Analyse(f.Motion, p, geo)
 }
 
 // LinkMotion fills each frame's motion from the frame before it.
@@ -74,13 +86,13 @@ func ShouldAlert(sc Scan, f ReplayFrame, p Params) (float64, bool) {
 func Simulate(frames []ReplayFrame, p Params, geo Geometry) []SimAlert {
 	var out []SimAlert
 	for _, f := range frames {
-		if f.Grid == nil {
+		if !f.hasRain() {
 			continue
 		}
 		if n := len(out); n > 0 && f.AvailAt.Sub(out[n-1].At) < cooldown {
 			continue
 		}
-		if eta, ok := ShouldAlert(Analyse(f.Grid, f.Motion, p, geo), f, p); ok {
+		if eta, ok := ShouldAlert(f.analyse(p, geo), f, p); ok {
 			out = append(out, SimAlert{At: f.AvailAt, FrameAt: f.FrameAt, ETAMin: eta})
 		}
 	}
@@ -214,8 +226,8 @@ func Observe(frames []ReplayFrame, start time.Time, p Params, geo Geometry) Obse
 		return ob
 	}
 	ob.HasRadar = true
-	if at.Grid != nil {
-		sc := Analyse(at.Grid, at.Motion, p, geo)
+	if at.hasRain() {
+		sc := at.analyse(p, geo)
 		if len(sc.Cells) > 0 && sc.Cells[0].DistKm <= stormCellKm {
 			ob.Storm, ob.LeadKm, ob.CoreDBZ = true, sc.Cells[0].DistKm, sc.Cells[0].MaxDBZ
 		}
@@ -232,7 +244,7 @@ func Observe(frames []ReplayFrame, start time.Time, p Params, geo Geometry) Obse
 	}
 	for _, f := range frames {
 		before := start.Sub(f.FrameAt).Minutes()
-		if f.Grid == nil || before < 5 || before > alertWindow.Minutes() {
+		if !f.hasRain() || before < 5 || before > alertWindow.Minutes() {
 			continue
 		}
 		if f.Motion.OK && ob.SpeedKmh == 0 && before <= 30 {
@@ -241,7 +253,7 @@ func Observe(frames []ReplayFrame, start time.Time, p Params, geo Geometry) Obse
 		for _, dbz := range probeDBZ {
 			q := pp
 			q.DBZ = dbz
-			sc := Analyse(f.Grid, f.Motion, q, geo)
+			sc := f.analyse(q, geo)
 			if sc.Threat == nil {
 				continue
 			}
@@ -289,13 +301,25 @@ func Tune(frames []ReplayFrame, lightning []LightningSample, storms []time.Time,
 	lightningKms := []float64{cur.LightningKm, -1, 15, 20, 30, 40}
 	for _, dbz := range []int{30, 35, 40, 45} {
 		for _, hit := range []float64{5, 8, 12} {
+			// The radar analysis is the slow part and does not depend on the
+			// trigger time: run it once per rule set, then try each trigger
+			// time on its ETAs. The search order (and so the tie-breaking)
+			// is unchanged.
+			etas := make([][][]float64, len(leads))
+			for li, lead := range leads {
+				etas[li] = make([][]float64, len(speeds))
+				for si, sp := range speeds {
+					ap := cur
+					ap.DBZ, ap.HitKm, ap.LeadKm, ap.SpeedFactor = dbz, hit, lead, sp
+					etas[li][si] = threatETAs(frames, ap, geo)
+				}
+			}
 			for _, trig := range []float64{30, 40, 50} {
-				for _, lead := range leads {
-					for _, sp := range speeds {
+				for li, lead := range leads {
+					for si, sp := range speeds {
 						p := cur
 						p.DBZ, p.HitKm, p.TriggerMin, p.LeadKm, p.SpeedFactor = dbz, hit, trig, lead, sp
-						// The radar replay is the slow part: run it once per radar rule set.
-						radar := Simulate(frames, p, geo)
+						radar := simulateETAs(frames, etas[li][si], p.Sane().TriggerMin)
 						for _, lk := range lightningKms {
 							q := p
 							q.LightningKm = lk
@@ -326,6 +350,42 @@ func Tune(frames []ReplayFrame, lightning []LightningSample, storms []time.Time,
 		}
 	}
 	return res
+}
+
+// threatETAs analyses every rainy frame once and returns the projected
+// arrival (from when the frame was available) per frame, NaN when nothing is
+// heading for the spot. The trigger time does not change the analysis, so the
+// tuner computes this once and tries every trigger time on it.
+func threatETAs(frames []ReplayFrame, p Params, geo Geometry) []float64 {
+	out := make([]float64, len(frames))
+	for i := range frames {
+		out[i] = math.NaN()
+		if !frames[i].hasRain() {
+			continue
+		}
+		if eta, ok := etaNow(frames[i].analyse(p, geo), frames[i]); ok {
+			out[i] = eta
+		}
+	}
+	return out
+}
+
+// simulateETAs is Simulate over precomputed ETAs: the same rule
+// (ShouldAlert) and the same cooldown.
+func simulateETAs(frames []ReplayFrame, etas []float64, triggerMin float64) []SimAlert {
+	var out []SimAlert
+	for i, f := range frames {
+		if math.IsNaN(etas[i]) {
+			continue
+		}
+		if n := len(out); n > 0 && f.AvailAt.Sub(out[n-1].At) < cooldown {
+			continue
+		}
+		if eta := etas[i]; eta <= triggerMin && eta >= -5 {
+			out = append(out, SimAlert{At: f.AvailAt, FrameAt: f.FrameAt, ETAMin: eta})
+		}
+	}
+	return out
 }
 
 // mergeAlerts combines alert streams in time order.
