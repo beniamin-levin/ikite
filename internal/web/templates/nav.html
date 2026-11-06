@@ -7,6 +7,18 @@
 <meta name="theme-color" content="{{if eq (theme) "light"}}#eef3f7{{else}}#061522{{end}}" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <meta name="description" content="{{T "meta.description"}}" />
+{{/* Link previews (LinkedIn, WhatsApp, Telegram, X) read these from the HTML; they don't run JS. */}}
+<meta property="og:type" content="website" />
+<meta property="og:site_name" content="ikite" />
+<meta property="og:title" content="{{T "title.site"}}" />
+<meta property="og:description" content="{{T "meta.description"}}" />
+<meta property="og:image" content="https://ikite.fyi/static/og-image.png" />
+<meta property="og:image:type" content="image/png" />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="628" />
+<meta property="og:image:alt" content="ikite forecast page: expected wind, gusts and measured wind at Kiryat Yam for 14 days" />
+<meta name="twitter:card" content="summary_large_image" />
+<meta name="twitter:image" content="https://ikite.fyi/static/og-image.png" />
 {{/* Inline site CSS (~5 KiB gzip) so first paint is not blocked by a CSS network request. */}}
 <style>{{siteCSS}}</style>
 <script>window.I18N = {{i18nJS}};</script>

@@ -3,6 +3,7 @@ package collector
 import (
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/ben/ikite-go/internal/config"
@@ -14,12 +15,12 @@ import (
 )
 
 type ForecastService struct {
-	Cfg      *config.Config
-	Store    *store.Store
-	Surfo    *surfo.Client
+	Cfg       *config.Config
+	Store     *store.Store
+	Surfo     *surfo.Client
 	Translate *translate.Client
-	Telegram *telegram.Client
-	Log      *slog.Logger
+	Telegram  *telegram.Client
+	Log       *slog.Logger
 }
 
 func (s *ForecastService) Run(now time.Time) error {
@@ -52,6 +53,8 @@ func (s *ForecastService) Run(now time.Time) error {
 	if err != nil {
 		s.Log.Warn("translation failed, storing Hebrew as English", "err", err)
 		reportEn = reportHe
+	} else {
+		reportEn = fixKiteTerms(reportEn)
 	}
 
 	f := models.Forecast{
@@ -82,3 +85,13 @@ func (s *ForecastService) Run(now time.Time) error {
 	s.Log.Info("forecast saved and notified")
 	return nil
 }
+
+// kiteTerms fixes machine-translation slips in the wind report: Hebrew
+// "גלישה" is both kitesurfing and web browsing, and the translator picks the
+// latter ("No significant browsing window is expected", 6 Nov 2026).
+var kiteTerms = strings.NewReplacer(
+	"browsing", "kiting", "Browsing", "Kiting",
+	"browse", "kite", "Browse", "Kite",
+)
+
+func fixKiteTerms(s string) string { return kiteTerms.Replace(s) }
