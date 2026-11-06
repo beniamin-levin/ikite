@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -25,11 +27,12 @@ const (
 	analyseRetry  = time.Hour
 	// spotLoc is the meter the alerts are for.
 	spotLoc = "kh"
-	// Alerts are for kiting: daylight hours only. Frames are archived and storms
-	// recorded around the clock regardless.
-	alertFromHour, alertToHour = 6, 20
-	// Post-storm reports wait for a civil hour.
-	reportFromHour, reportToHour = 7, 22
+	// Storm alerts are for kiting: 07:00–19:00 only (Ben, 6 Nov 2026). Rain
+	// alerts run to 21:00 (rain.go). Frames are archived and storms recorded
+	// around the clock regardless.
+	alertFromHour, alertToHour = 7, 19
+	// Post-storm reports and the daily review are sent in the same hours.
+	reportFromHour, reportToHour = alertFromHour, alertToHour
 	// Stop archiving frame images when the disk gets this full.
 	minFreeBytes = 2 << 30
 	// The replay window used for tuning.
@@ -132,8 +135,12 @@ func (s *Service) radarStep(now time.Time, p Params) error {
 		prev = s.loadGrid(last.PNGFile)
 	}
 	geo := s.geo()
+	rule := DefaultRainRule()
 	var newest *ReplayFrame
 	var newestScan Scan
+	var newestRain RainCast
+	var newestConfirmed bool
+	lastAt, lastETA := s.lastRainCast()
 	for _, f := range frames {
 		at := f.Time.In(s.TZ)
 		if last != nil && !at.After(last.FrameAt) {
@@ -156,20 +163,84 @@ func (s *Service) radarStep(now time.Time, p Params) error {
 		if err := s.Store.InsertSquallFrame(frameRow(at, now, f.Path, rel, sc)); err != nil {
 			return err
 		}
+		rc := RainNowcast(g, rainMotion(mo, prev, g, geo, at.Sub(prevAt).Minutes()), rule, geo)
+		if rc.Raining() {
+			if err := s.Store.SetSetting(rainWetKey, at.Format(time.DateTime)); err != nil {
+				return err
+			}
+		}
+		confirmed := confirms(lastAt, lastETA, at, rc.ETAMin)
+		lastAt, lastETA = at, rc.ETAMin
+		if err := s.Store.SetSetting(rainLastKey, fmt.Sprintf("%s %g", at.Format(time.DateTime), rc.ETAMin)); err != nil {
+			return err
+		}
 		prev, prevAt = g, at
 		newest = &ReplayFrame{FrameAt: at, AvailAt: now, Grid: g, Motion: mo}
-		newestScan = sc
+		newestScan, newestRain, newestConfirmed = sc, rc, confirmed
 	}
 	if newest == nil {
 		return nil
 	}
 	s.Log.Info("squall radar frame", "frame", newest.FrameAt.Format("15:04"), "max_dbz", newestScan.MaxDBZ,
 		"cells", len(newestScan.Cells), "motion_ok", newestScan.Motion.OK,
-		"speed_kmh", round1(newestScan.Motion.SpeedKmh), "heading", math.Round(newestScan.Motion.HeadingDeg))
+		"speed_kmh", round1(newestScan.Motion.SpeedKmh), "heading", math.Round(newestScan.Motion.HeadingDeg),
+		"rain_eta", newestRain.ETAMin)
 
 	// Only the newest frame can raise an alert, and only while it is fresh: the
 	// first run backfills two hours of frames that are history, not news.
-	if now.Sub(newest.FrameAt) > 25*time.Minute || !alertHour(now) {
+	if now.Sub(newest.FrameAt) > 25*time.Minute {
+		return nil
+	}
+	if err := s.squallAlert(now, newest, newestScan, p); err != nil {
+		return err
+	}
+	return s.rainAlert(now, newest.FrameAt, newestRain, rule, newestConfirmed)
+}
+
+// lastRainCast reads the previous frame's rain forecast.
+func (s *Service) lastRainCast() (time.Time, float64) {
+	v, err := s.Store.GetSetting(rainLastKey)
+	if err != nil || len(v) < len(time.DateTime)+2 {
+		return time.Time{}, -1
+	}
+	at, err := time.ParseInLocation(time.DateTime, v[:len(time.DateTime)], s.TZ)
+	if err != nil {
+		return time.Time{}, -1
+	}
+	eta, err := strconv.ParseFloat(v[len(time.DateTime)+1:], 64)
+	if err != nil {
+		return time.Time{}, -1
+	}
+	return at, eta
+}
+
+// rainAlert warns once per rain spell, 07:00–21:00, when rain is due within
+// the trigger. A squall alert just sent already says rain is coming.
+func (s *Service) rainAlert(now, frameAt time.Time, c RainCast, r RainRule, confirmed bool) error {
+	if !rainHour(now) {
+		return nil
+	}
+	eta, ok := RainAlert(c, frameAt, now, r, confirmed)
+	if !ok {
+		return nil
+	}
+	if wet, err := s.Store.GetSetting(rainWetKey); err != nil {
+		return err
+	} else if t, err := time.ParseInLocation(time.DateTime, wet, s.TZ); err == nil && frameAt.Sub(t) < rainDryFor {
+		return nil
+	}
+	if recent, err := s.sentSince("rain", now.Add(-rainQuiet)); err != nil || recent {
+		return err
+	}
+	if recent, err := s.sentSince("radar", now.Add(-cooldown)); err != nil || recent {
+		return err
+	}
+	return s.send("rain", now, &frameAt, &eta, rainMessage(c, eta, now, s.Target))
+}
+
+// squallAlert sends the radar squall alert when the newest frame calls for it.
+func (s *Service) squallAlert(now time.Time, newest *ReplayFrame, newestScan Scan, p Params) error {
+	if !alertHour(now) {
 		return nil
 	}
 	eta, ok := ShouldAlert(newestScan, *newest, p)
@@ -300,30 +371,75 @@ func (s *Service) stationStep(now time.Time) error {
 	if kh := byLoc[spotLoc]; len(kh) > 0 && kh[len(kh)-1].Wind >= eventMinKt {
 		return nil
 	}
+	var mo Motion
+	measured := false
 	for _, u := range Upwind {
 		c := Confirm(u.Loc, u.Name, byLoc[u.Loc], now)
 		if c == nil {
 			continue
 		}
+		if !measured {
+			if mo, err = s.recentMotion(now); err != nil {
+				return err
+			}
+			measured = true
+		}
+		fp := frontPath(u, c, mo, s.Target)
+		if fp.Known && !fp.Hits {
+			// Moving away from the spot: not worth a ping.
+			s.Log.Info("squall: gust front misses the spot, no alert", "station", u.Name, "heading", compass(fp.HeadingDeg), "radar", fp.FromRadar)
+			continue
+		}
 		if recent, err := s.sentSince("station", now.Add(-cooldown)); err != nil || recent {
 			return err
 		}
-		return s.send("station", now, nil, nil, stationMessage(c, s.Target))
+		return s.send("station", now, nil, nil, stationMessage(c, fp, now, s.Target))
 	}
 	return nil
 }
 
-func stationMessage(c *Confirmation, t Target) string {
+// recentMotion is the storm motion over the last 30 min of radar frames: the
+// mean of each frame's measured velocity, which smooths the frame-to-frame
+// jumps of a single measurement.
+func (s *Service) recentMotion(now time.Time) (Motion, error) {
+	rows, err := s.Store.ListSquallFrames(now.Add(-30*time.Minute), now)
+	if err != nil {
+		return Motion{}, err
+	}
+	var ve, vn float64
+	n := 0
+	for _, f := range rows {
+		if !f.MotionOK || f.SpeedKmh == nil || f.HeadingDeg == nil {
+			continue
+		}
+		m := storedMotion(*f.SpeedKmh, *f.HeadingDeg)
+		ve, vn, n = ve+m.VE, vn+m.VN, n+1
+	}
+	if n < 2 {
+		return Motion{}, nil
+	}
+	ve, vn = ve/float64(n), vn/float64(n)
+	head := math.Mod(math.Atan2(ve, vn)*180/math.Pi+360, 360)
+	return storedMotion(math.Hypot(ve, vn)*60, head), nil
+}
+
+func stationMessage(c *Confirmation, fp FrontPath, now time.Time, t Target) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "💨 Gust front at %s: %.0f kt, gusting %.0f, from %s", c.Name, c.Wind, c.Gust, compass(c.Dir))
 	if c.TempDrop >= confirmTempDropC {
 		fmt.Fprintf(&b, ", %.1f °C colder", c.TempDrop)
 	}
 	b.WriteString(".\n")
-	if c.Loc == "bg" {
-		fmt.Fprintf(&b, "Expected at %s in about 10 minutes.", t.Name)
-	} else {
-		fmt.Fprintf(&b, "If it is moving south it reaches %s in 10–20 minutes.", t.Name)
+	switch {
+	case fp.Known && fp.FromRadar:
+		eta := math.Max(fp.ETAMin, 5)
+		fmt.Fprintf(&b, "Radar shows the storm moving %s at %.0f km/h: expected at %s in ~%.0f min (around %s).",
+			toward(fp.HeadingDeg), fp.SpeedKmh, t.Name, eta, now.Add(time.Duration(eta*float64(time.Minute))).Format("15:04"))
+	case fp.Known:
+		fmt.Fprintf(&b, "No storm motion on the radar; the wind there blows %s, so it should reach %s in 10–20 minutes.",
+			toward(fp.HeadingDeg), t.Name)
+	default:
+		fmt.Fprintf(&b, "Direction unknown; it may reach %s in 10–20 minutes.", t.Name)
 	}
 	return b.String()
 }
@@ -654,25 +770,27 @@ func eventReport(e store.SquallEvent, ob Observation, leads map[string]float64, 
 	return b.String()
 }
 
-// dailyReview, once in the evening, re-tunes when radar alerts fired today
-// without a squall following — false alarms are the other half of the score.
+// dailyReview, at the first message hour (07:00), looks back at yesterday and
+// re-tunes when radar alerts fired without a squall following — false alarms
+// are the other half of the score.
 func (s *Service) dailyReview(now time.Time) error {
-	if now.Hour() != 21 {
+	if now.Hour() != reportFromHour {
 		return nil
 	}
-	day := now.Format("2006-01-02")
-	if done, _ := s.Store.GetSetting(reviewKey); done == day {
+	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, s.TZ)
+	dayStart := midnight.AddDate(0, 0, -1)
+	day := dayStart.Format("2006-01-02")
+	if done, _ := s.Store.GetSetting(reviewKey); done >= day {
 		return nil
 	}
 	if err := s.Store.SetSetting(reviewKey, day); err != nil {
 		return err
 	}
-	midnight := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, s.TZ)
-	alerts, err := s.Store.ListSquallAlerts(midnight, now, "radar", "lightning")
+	alerts, err := s.Store.ListSquallAlerts(dayStart, midnight, "radar", "lightning")
 	if err != nil || len(alerts) == 0 {
 		return err
 	}
-	events, err := s.Store.ListSquallEvents(spotLoc, midnight, now)
+	events, err := s.Store.ListSquallEvents(spotLoc, dayStart, now)
 	if err != nil {
 		return err
 	}
@@ -721,8 +839,8 @@ func (s *Service) dailyReview(now time.Time) error {
 		return err
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "🔎 Squall check, %s: %d of today's %d radar/lightning alerts had no squall at %s.\n",
-		now.Format("Mon 2 Jan"), falseAlarms, len(alerts), s.Target.Name)
+	fmt.Fprintf(&b, "🔎 Squall check, %s: %d of the day's %d radar/lightning alerts had no squall at %s.\n",
+		dayStart.Format("Mon 2 Jan"), falseAlarms, len(alerts), s.Target.Name)
 	if res.Changed {
 		fmt.Fprintf(&b, "Changed: %s.\n", Diff(res.Before, res.After))
 	} else {
@@ -1043,4 +1161,138 @@ func (s *Service) DryTune(now time.Time) error {
 		"total_s", round1(time.Since(start).Seconds()), "heap_mb", ms.HeapAlloc>>20, "sys_mb", ms.Sys>>20,
 		"changed", res.Changed, "diff", Diff(res.Before, res.After))
 	return nil
+}
+
+// RainBacktest replays the radar archive with every candidate rain rule and
+// scores each against the rain gauge. It saves and sends nothing.
+func (s *Service) RainBacktest(now time.Time) error {
+	now = now.In(s.TZ)
+	from := now.AddDate(0, 0, -tuneDays)
+	start := time.Now()
+	rows, err := s.Store.ListSquallFrames(from, now)
+	if err != nil {
+		return err
+	}
+	if len(rows) > 0 {
+		from = rows[0].FrameAt.Add(2 * time.Hour) // spells before the archive cannot be warned
+	}
+	gauge, err := s.Store.ListGaugeRain(rainGaugeLoc, from, now)
+	if err != nil {
+		return err
+	}
+	geo := s.geo()
+	frames := make([]rainFrame, 0, len(rows))
+	var prev *Grid
+	var prevAt time.Time
+	for _, r := range rows {
+		f := rainFrame{FrameAt: r.FrameAt, AvailAt: r.FetchedAt}
+		if f.AvailAt.Sub(f.FrameAt) > 15*time.Minute {
+			f.AvailAt = f.FrameAt.Add(10 * time.Minute)
+		}
+		var g *Grid
+		if r.MaxDBZ >= rainMotionDBZ {
+			g = s.loadGrid(r.PNGFile)
+		}
+		if g != nil {
+			var mo Motion
+			if r.MotionOK && r.SpeedKmh != nil && r.HeadingDeg != nil {
+				mo = storedMotion(*r.SpeedKmh, *r.HeadingDeg)
+			}
+			mo = rainMotion(mo, prev, g, geo, r.FrameAt.Sub(prevAt).Minutes())
+			f.curves = rainCurves(g, mo, geo)
+			f.Motion = mo
+		}
+		f.MaxDBZ = r.MaxDBZ
+		prev, prevAt = g, r.FrameAt
+		frames = append(frames, f)
+	}
+	var scores []RainScore
+	for _, r := range rainCandidates() {
+		scores = append(scores, scoreRain(simulateRain(frames, r), gauge, r))
+	}
+	sort.SliceStable(scores, func(i, j int) bool { return rainPoints(scores[i]) > rainPoints(scores[j]) })
+	s.Log.Info("rain backtest", "frames", len(frames), "gauge_rows", len(gauge), "spells", len(rainOnsets(gauge)),
+		"took_s", round1(time.Since(start).Seconds()))
+	def := DefaultRainRule()
+	for _, sc := range scores {
+		if sc.Rule == def {
+			fmt.Println("live rule: " + sc.String())
+			s.printRainDetail(frames, gauge, def)
+		}
+	}
+	for i, sc := range scores {
+		if i == 15 {
+			break
+		}
+		fmt.Printf("#%d %s\n", i+1, sc)
+	}
+	return nil
+}
+
+// rainPoints ranks rules: a spell warned in time is worth more than a false
+// alarm costs, a late warning is worth a little.
+func rainPoints(s RainScore) float64 {
+	return 3*float64(s.Warned) + float64(s.Late) - 2*float64(s.FalseAlarms)
+}
+
+func (s *Service) printRainDetail(frames []rainFrame, gauge []GaugeRain, r RainRule) {
+	alerts := simulateRain(frames, r)
+	for _, o := range rainOnsets(gauge) {
+		var mm float64
+		for _, g := range gauge {
+			if !g.At.Before(o) && g.At.Sub(o) <= 2*time.Hour {
+				mm += g.MM
+			}
+		}
+		timeline(frames, r, o.Add(-100*time.Minute), o.Add(20*time.Minute))
+		line := fmt.Sprintf("  rain %s (%.1f mm in 2 h): ", o.Format("Mon 2 Jan 15:04"), mm)
+		warned := "no alert"
+		for _, a := range alerts {
+			if lead := o.Sub(a.At).Minutes(); lead >= -10 && lead <= 120 {
+				warned = fmt.Sprintf("alert %s, %.0f min ahead (forecast %.0f)", a.At.Format("15:04"), lead, a.ETAMin)
+				break
+			}
+		}
+		fmt.Println(line + warned)
+	}
+	for _, a := range alerts {
+		wet := false
+		for _, g := range gauge {
+			if g.MM > 0 && g.At.After(a.At) && !g.At.After(a.At.Add(2*time.Hour)) {
+				wet = true
+			}
+		}
+		if !wet {
+			timeline(frames, r, a.At.Add(-20*time.Minute), a.At.Add(70*time.Minute))
+			fmt.Printf("  false alarm %s (forecast %.0f min)\n", a.At.Format("Mon 2 Jan 15:04"), a.ETAMin)
+		}
+	}
+}
+
+// timeline prints, per frame, what the rain rule saw: the forecast arrival,
+// the wet share of the disk over the spot now and in 20 min, and the motion.
+func timeline(frames []rainFrame, r RainRule, from, to time.Time) {
+	var b strings.Builder
+	key := [2]float64{float64(r.DBZ), r.RadiusKm}
+	for _, f := range frames {
+		if f.FrameAt.Before(from) || f.FrameAt.After(to) {
+			continue
+		}
+		cv, ok := f.curves[key]
+		if !ok {
+			fmt.Fprintf(&b, " %s dry(max%d)", f.FrameAt.Format("15:04"), f.MaxDBZ)
+			continue
+		}
+		eta, _ := cv.eta(r.MinFrac)
+		f20 := -1.0
+		if len(cv.frac) > 10 {
+			f20 = cv.frac[10]
+		}
+		mo := "-"
+		if f.Motion.OK {
+			mo = fmt.Sprintf("%.0f>%s", f.Motion.SpeedKmh, compass(f.Motion.HeadingDeg))
+		}
+		fmt.Fprintf(&b, " %s e%.0f/%.2f/%.2f/%d/%s", f.FrameAt.Format("15:04"), eta, cv.frac[0], f20, cv.max[0], mo)
+	}
+	fmt.Println("   " + b.String())
 }

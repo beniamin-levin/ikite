@@ -95,6 +95,11 @@ type Motion struct {
 
 // MeasureMotion finds the shift that best lines up prev's rain with cur's.
 func MeasureMotion(prev, cur *Grid, geo Geometry, dtMin float64) Motion {
+	return measureMotionAt(prev, cur, geo, dtMin, motionDBZ)
+}
+
+// measureMotionAt tracks the rain at or above minDBZ.
+func measureMotionAt(prev, cur *Grid, geo Geometry, dtMin float64, minDBZ int) Motion {
 	if prev == nil || cur == nil || dtMin <= 0 {
 		return Motion{}
 	}
@@ -103,7 +108,7 @@ func MeasureMotion(prev, cur *Grid, geo Geometry, dtMin float64) Motion {
 	var pts []pt
 	for _, i := range prev.rainIdx() {
 		x, y := int(i)%prev.W, int(i)/prev.W
-		if prev.DBZ[i] < motionDBZ || math.Hypot(float64(x)-geo.TX, float64(y)-geo.TY) > rangePx {
+		if int(prev.DBZ[i]) < minDBZ || math.Hypot(float64(x)-geo.TX, float64(y)-geo.TY) > rangePx {
 			continue
 		}
 		pts = append(pts, pt{x, y})
@@ -120,7 +125,7 @@ func MeasureMotion(prev, cur *Grid, geo Geometry, dtMin float64) Motion {
 			}
 			score := 0
 			for _, p := range pts {
-				if cur.At(p.x+sx, p.y+sy) >= motionDBZ {
+				if cur.At(p.x+sx, p.y+sy) >= minDBZ {
 					score++
 				}
 			}

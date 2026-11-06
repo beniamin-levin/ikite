@@ -392,3 +392,32 @@ func (s *Store) ListIMSWarnings(t time.Time) ([]IMSWarning, error) {
 	}
 	return out, rows.Err()
 }
+
+// ListGaugeRain returns an IMS station's 10-minute rain (mm) in [from, to],
+// read from the raw channel log, oldest first.
+func (s *Store) ListGaugeRain(location string, from, to time.Time) ([]GaugeReading, error) {
+	rows, err := s.DB.Query(`
+		SELECT l.period, j.v FROM wind_data_log l,
+			JSON_TABLE(l.log, '$.channels[*]' COLUMNS(n VARCHAR(32) PATH '$.name', v DOUBLE PATH '$.value', ok BOOLEAN PATH '$.valid')) j
+		WHERE l.location = ? AND l.period >= ? AND l.period <= ? AND j.n = 'Rain' AND j.ok AND j.v >= 0
+		ORDER BY l.period`, location, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []GaugeReading
+	for rows.Next() {
+		var g GaugeReading
+		if err := rows.Scan(&g.At, &g.MM); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, rows.Err()
+}
+
+// GaugeReading is one 10-minute rain-gauge value, stamped at the interval end.
+type GaugeReading struct {
+	At time.Time
+	MM float64
+}

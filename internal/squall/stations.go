@@ -11,7 +11,58 @@ import (
 // Upwind stations whose readings show a gust front before it reaches Kiryat
 // Haim: Bat Galim (SW, 8 km — 12 min ahead on 2026-10-06) and Shavei Tzion
 // (N, 17 km — ahead when a storm comes from the north-west).
-var Upwind = []struct{ Loc, Name string }{{"bg", "Bat Galim"}, {"st", "Shavei Tzion"}}
+var Upwind = []Station{{"bg", "Bat Galim", 32.833, 34.984}, {"st", "Shavei Tzion", 32.983, 35.079}}
+
+// Station is an upwind meter and where it stands.
+type Station struct {
+	Loc, Name string
+	Lat, Lon  float64
+}
+
+const (
+	// frontHalfKm is how far either side of a station a gust front reaches
+	// along its line: a front moving through Shavei Tzion toward SE still
+	// hits Kiryat Haim, one moving toward E passes north of it.
+	frontHalfKm = 15.0
+	// frontMinKmh: slower than this, the storm's heading says little.
+	frontMinKmh = 5.0
+)
+
+// FrontPath says where a gust front seen at a station goes.
+type FrontPath struct {
+	Known      bool    // a heading was measured
+	FromRadar  bool    // the heading is the radar's storm motion, not the station's wind
+	HeadingDeg float64 // where it moves to
+	SpeedKmh   float64 // 0 when only the wind direction is known
+	Hits       bool    // the front reaches the target
+	ETAMin     float64 // minutes to the target, when Hits and the speed is known
+}
+
+// frontPath carries a gust front from the station along the storm's motion
+// (measured by comparing radar frames). With no radar motion it falls back
+// to the station's wind: the outflow blows the way the front moves.
+func frontPath(u Station, c *Confirmation, mo Motion, t Target) FrontPath {
+	fp := FrontPath{}
+	switch {
+	case mo.OK && mo.SpeedKmh >= frontMinKmh:
+		fp = FrontPath{Known: true, FromRadar: true, HeadingDeg: mo.HeadingDeg, SpeedKmh: mo.SpeedKmh}
+	case c != nil && c.Dir > 0:
+		fp = FrontPath{Known: true, HeadingDeg: math.Mod(c.Dir+180, 360)}
+	default:
+		return fp
+	}
+	lat := (u.Lat + t.Lat) / 2 * math.Pi / 180
+	dN := (t.Lat - u.Lat) * 111.2
+	dE := (t.Lon - u.Lon) * 111.2 * math.Cos(lat)
+	h := fp.HeadingDeg * math.Pi / 180
+	along := dE*math.Sin(h) + dN*math.Cos(h)
+	cross := math.Abs(dE*math.Cos(h) - dN*math.Sin(h))
+	fp.Hits = along > 0 && cross <= frontHalfKm
+	if fp.Hits && fp.SpeedKmh > 0 {
+		fp.ETAMin = along / (fp.SpeedKmh / 60)
+	}
+	return fp
+}
 
 const (
 	// A gust front at a station: gusts at least this strong…

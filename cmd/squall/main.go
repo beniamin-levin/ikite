@@ -21,6 +21,7 @@ func main() {
 	backfillFrom := flag.String("backfill-lightning-from", "", "store lightning frames from this local time (2006-01-02T15:04) instead of a normal run")
 	backfillTo := flag.String("backfill-lightning-to", "", "…until this local time")
 	dryTune := flag.Bool("dry-tune", false, "replay the tuning window and re-fit the rules without saving or sending anything; log the cost")
+	rainBacktest := flag.Bool("rain-backtest", false, "replay the radar archive with every candidate rain rule against the rain gauge; print the scores")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -61,6 +62,13 @@ func main() {
 		n, err := svc.BackfillLightning(from, to, time.Now().In(cfg.Timezone))
 		log.Info("lightning backfill", "frames", n, "err", err)
 		if err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if *rainBacktest {
+		if err := svc.RainBacktest(time.Now()); err != nil {
+			log.Error("rain backtest", "err", err)
 			os.Exit(1)
 		}
 		return
