@@ -25,7 +25,7 @@ func TestRainNowcastProjectsArrival(t *testing.T) {
 		t.Fatalf("rain now %.1f km %s, want %.0f km W", c.DistKm, compass(c.BearingDeg), c.ETAMin*0.5)
 	}
 	msg := rainMessage(c, 28, at(16, 20, 0), KiryatHaim)
-	for _, want := range []string{"Rain expected at Kiryat Haim in ~28 min (around 16:48)", "km W", "toward E at 30 km/h"} {
+	for _, want := range []string{"Rain expected at Kiryat Haim in ~28 min (around 16:48)", "km W", "toward E at 30 km/h (16 kt)"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("message lacks %q:\n%s", want, msg)
 		}
@@ -162,7 +162,7 @@ func TestFrontPathUsesStormMotion(t *testing.T) {
 		t.Fatalf("southward front: %+v, want a hit in ~34 min", fp)
 	}
 	msg := stationMessage(gust, fp, at(17, 10, 0), KiryatHaim)
-	if !strings.Contains(msg, "moving toward S at 30 km/h") || !strings.Contains(msg, "Kiryat Haim in ~34 min") {
+	if !strings.Contains(msg, "moving toward S at 30 km/h (16 kt)") || !strings.Contains(msg, "Kiryat Haim in ~34 min") {
 		t.Errorf("message:\n%s", msg)
 	}
 	// From Bat Galim, across the bay, an ENE storm comes straight over.

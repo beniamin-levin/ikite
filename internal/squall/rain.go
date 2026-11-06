@@ -193,7 +193,7 @@ func rainMessage(c RainCast, eta float64, now time.Time, t Target) string {
 	}
 	fmt.Fprintf(&b, "%s (%d dBZ), now %.0f km %s", rainWord(c.MaxDBZ), c.MaxDBZ, c.DistKm, compass(c.BearingDeg))
 	if c.Motion.OK {
-		fmt.Fprintf(&b, ", moving %s at %.0f km/h", toward(c.Motion.HeadingDeg), c.Motion.SpeedKmh)
+		fmt.Fprintf(&b, ", moving %s at %s", toward(c.Motion.HeadingDeg), speedText(c.Motion.SpeedKmh))
 	}
 	b.WriteString(".\nRadar (RainViewer): " + radarMapURL)
 	return b.String()

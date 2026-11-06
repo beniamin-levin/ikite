@@ -215,7 +215,7 @@ func (s *Service) lastRainCast() (time.Time, float64) {
 }
 
 // rainAlert warns once per rain spell, 07:00–21:00, when rain is due within
-// the trigger. A squall alert just sent already says rain is coming.
+// the trigger, also when a squall alert has just gone out (Ben, 6 Nov 2026).
 func (s *Service) rainAlert(now, frameAt time.Time, c RainCast, r RainRule, confirmed bool) error {
 	if !rainHour(now) {
 		return nil
@@ -230,9 +230,6 @@ func (s *Service) rainAlert(now, frameAt time.Time, c RainCast, r RainRule, conf
 		return nil
 	}
 	if recent, err := s.sentSince("rain", now.Add(-rainQuiet)); err != nil || recent {
-		return err
-	}
-	if recent, err := s.sentSince("radar", now.Add(-cooldown)); err != nil || recent {
 		return err
 	}
 	return s.send("rain", now, &frameAt, &eta, rainMessage(c, eta, now, s.Target))
@@ -311,7 +308,7 @@ func radarMessage(sc Scan, eta float64, now time.Time, t Target, upwindLive bool
 	}
 	fmt.Fprintf(&b, "%s (%d dBZ) %.0f km %s", rainWord(c.MaxDBZ), c.MaxDBZ, c.DistKm, compass(c.BearingDeg))
 	if sc.Motion.OK {
-		fmt.Fprintf(&b, ", moving %s at %.0f km/h", toward(sc.Motion.HeadingDeg), sc.Motion.SpeedKmh)
+		fmt.Fprintf(&b, ", moving %s at %s", toward(sc.Motion.HeadingDeg), speedText(sc.Motion.SpeedKmh))
 	}
 	if upwindLive {
 		b.WriteString(".\nA second alert follows when Bat Galim or Shavei Tzion feels the gust front.\n")
@@ -433,8 +430,8 @@ func stationMessage(c *Confirmation, fp FrontPath, now time.Time, t Target) stri
 	switch {
 	case fp.Known && fp.FromRadar:
 		eta := math.Max(fp.ETAMin, 5)
-		fmt.Fprintf(&b, "Radar shows the storm moving %s at %.0f km/h: expected at %s in ~%.0f min (around %s).",
-			toward(fp.HeadingDeg), fp.SpeedKmh, t.Name, eta, now.Add(time.Duration(eta*float64(time.Minute))).Format("15:04"))
+		fmt.Fprintf(&b, "Radar shows the storm moving %s at %s: expected at %s in ~%.0f min (around %s).",
+			toward(fp.HeadingDeg), speedText(fp.SpeedKmh), t.Name, eta, now.Add(time.Duration(eta*float64(time.Minute))).Format("15:04"))
 	case fp.Known:
 		fmt.Fprintf(&b, "No storm motion on the radar; the wind there blows %s, so it should reach %s in 10–20 minutes.",
 			toward(fp.HeadingDeg), t.Name)
@@ -698,7 +695,7 @@ func eventReport(e store.SquallEvent, ob Observation, leads map[string]float64, 
 	if ob.Storm {
 		fmt.Fprintf(&b, "Radar: %d dBZ core %.1f km away when the wind hit", ob.CoreDBZ, ob.LeadKm)
 		if ob.SpeedKmh > 0 {
-			fmt.Fprintf(&b, "; storm moving %s at %.0f km/h", toward(ob.HeadingDeg), ob.SpeedKmh)
+			fmt.Fprintf(&b, "; storm moving %s at %s", toward(ob.HeadingDeg), speedText(ob.SpeedKmh))
 		}
 		b.WriteString(".\n")
 	} else {
@@ -877,6 +874,11 @@ var points16 = []string{"N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "
 
 func compass(deg float64) string {
 	return points16[int(math.Mod(deg+11.25+360, 360)/22.5)%16]
+}
+
+// speedText is a storm's speed in km/h with knots in brackets: "26 km/h (14 kt)".
+func speedText(kmh float64) string {
+	return fmt.Sprintf("%.0f km/h (%.0f kt)", kmh, kmh/1.852)
 }
 
 // toward phrases a heading: "toward ENE".
