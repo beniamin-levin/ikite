@@ -1619,6 +1619,7 @@ func (s *Server) handlePrediction(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleForecast(w http.ResponseWriter, r *http.Request) {
+	sw := newStopwatch()
 	now := time.Now().In(s.Cfg.Timezone)
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, s.Cfg.Timezone)
 
@@ -1699,6 +1700,7 @@ func (s *Server) handleForecast(w http.ResponseWriter, r *http.Request) {
 		spotName = n
 	}
 
+	sw.lap("spots")
 	maxDate, err := s.Store.MaxWindForecastDate(selected)
 	if err != nil {
 		s.Log.Error("forecast max date", "spot", selected, "err", err)
@@ -1729,7 +1731,9 @@ func (s *Server) handleForecast(w http.ResponseWriter, r *http.Request) {
 		toDate = fromDate
 	}
 
+	sw.lap("maxdate")
 	rows, err := s.Store.ListWindForecastByLocationRange(selected, fromDate, toDate)
+	sw.lap("models")
 	if err != nil {
 		s.Log.Error("forecast load", "spot", selected, "err", err)
 		http.Error(w, "failed to load forecast", http.StatusInternalServerError)
@@ -1777,6 +1781,7 @@ func (s *Server) handleForecast(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	sw.lap("actual")
 	modelOrder := []string{}
 	modelSeen := map[string]bool{}
 	for _, r := range rows {
@@ -1953,6 +1958,7 @@ func (s *Server) handleForecast(w http.ResponseWriter, r *http.Request) {
 	var expectedChartJSON template.JS
 	var strongest *strongestHour
 	var nowcastAt string
+	sw.lap("build")
 	if estRows, err := s.Store.ListWindEstimate(selected, fromDate, toDate.AddDate(0, 0, 1)); err != nil {
 		s.Log.Error("forecast estimate", "spot", selected, "err", err)
 	} else if len(estRows) > 0 {
@@ -1978,6 +1984,10 @@ func (s *Server) handleForecast(w http.ResponseWriter, r *http.Request) {
 		strongest = findStrongest(estRows, now, lang)
 	}
 
+	sw.lap("estimate")
+	accuracy := s.modelAccuracyFor(r.Context(), selected, now)
+	sw.lap("accuracy")
+	w.Header().Set("Server-Timing", sw.String())
 	data := map[string]any{
 		"Active":              "forecast",
 		"Date":                fromDate.Format("2006-01-02") + " – " + toDate.Format("2006-01-02"),
@@ -1990,7 +2000,7 @@ func (s *Server) handleForecast(w http.ResponseWriter, r *http.Request) {
 		"SpotOptions":         options,
 		"CollectSpotDefaults": template.JS(spotDefsJSON),
 		"View":                forecastView(r),
-		"Accuracy":            s.modelAccuracyFor(r.Context(), selected, now),
+		"Accuracy":            accuracy,
 		"ExpectedChart":       expectedChartJSON,
 		"Strongest":           strongest,
 		"NowcastAt":           nowcastAt,
