@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ben/ikite-go/internal/store"
 )
 
 // eastward is rain drifting east at 30 km/h, as on 6 Nov 2026.
@@ -25,7 +27,7 @@ func TestRainNowcastProjectsArrival(t *testing.T) {
 		t.Fatalf("rain now %.1f km %s, want %.0f km W", c.DistKm, compass(c.BearingDeg), c.ETAMin*0.5)
 	}
 	msg := rainMessage(c, 28, at(16, 20, 0), KiryatHaim)
-	for _, want := range []string{"Rain expected at Kiryat Haim in ~28 min (around 16:48)", "km W", "toward E at 30 km/h (16 kt)"} {
+	for _, want := range []string{"Rain expected at Kiryat Haim around 16:48 (in ~28 min)", "until about 17:08", "Heavy rain, up to", "km W", "toward E at 30 km/h (16 kt)", "Reply with the time"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("message lacks %q:\n%s", want, msg)
 		}
@@ -177,5 +179,158 @@ func TestFrontPathUsesStormMotion(t *testing.T) {
 	nw.Dir = 330
 	if fp := frontPath(st, &nw, Motion{}, KiryatHaim); !fp.Hits {
 		t.Fatalf("NNW wind at Shavei Tzion: %+v, want a hit", fp)
+	}
+}
+
+// band paints a north–south band of rain eastKm from the spot, widthKm wide.
+func band(eastKm, widthKm float64, dbz int8) *Grid {
+	geo := GeometryFor(KiryatHaim)
+	g := emptyGrid()
+	x0 := int(geo.TX + eastKm/geo.KmPerPx)
+	x1 := int(geo.TX + (eastKm+widthKm)/geo.KmPerPx)
+	for y := 0; y < g.H; y++ {
+		for x := x0; x < x1 && x < g.W; x++ {
+			if x >= 0 {
+				g.DBZ[y*g.W+x] = dbz
+			}
+		}
+	}
+	return g
+}
+
+func TestRainSpellStartEndStrength(t *testing.T) {
+	geo := GeometryFor(KiryatHaim)
+	// A 15 km band of 30 dBZ (2.7 mm/h) from 20 to 5 km west, drifting east at
+	// 30 km/h: it covers 30% of the 3 km disk ~10 min on and leaves ~35 min later.
+	c := RainNowcast(band(-20, 15, 30), eastward, DefaultRainRule(), geo)
+	if !c.HasSpell {
+		t.Fatal("no spell")
+	}
+	sp := c.Spell
+	if sp.StartMin < 6 || sp.StartMin > 14 || sp.EndOpen || sp.EndMin-sp.StartMin < 30 || sp.EndMin-sp.StartMin > 42 {
+		t.Fatalf("spell %+v, want start ~10, ~35 min long", sp)
+	}
+	if math.Abs(sp.PeakMMH-2.7) > 0.1 || sp.PeakDBZ != 30 || sp.TotalMM < 1 || sp.TotalMM > 1.8 {
+		t.Fatalf("strength %+v, want 2.7 mm/h peak, ~1.4 mm", sp)
+	}
+	if strengthWord(sp.PeakMMH) != "Moderate rain" {
+		t.Fatalf("word %q", strengthWord(sp.PeakMMH))
+	}
+	// A band wider than the radar's 3-hour reach never ends.
+	if c := RainNowcast(band(-110, 105, 30), eastward, DefaultRainRule(), geo); !c.HasSpell || !c.Spell.EndOpen {
+		t.Fatalf("wide band: %+v", c.Spell)
+	}
+	// Raining now: start 0, the end still forecast.
+	if c := RainNowcast(band(-10, 13, 30), eastward, DefaultRainRule(), geo); !c.Raining() || c.Spell.StartMin != 0 || c.Spell.EndOpen || c.Spell.EndMin < 20 || c.Spell.EndMin > 32 {
+		t.Fatalf("raining now: %+v", c.Spell)
+	}
+	// The tuned correction stretches the times.
+	if sc := c.Scaled(0.5); math.Abs(sc.ETAMin-c.ETAMin/2) > 1e-9 || math.Abs(sc.Spell.EndMin-c.Spell.EndMin/2) > 1e-9 {
+		t.Fatalf("scaled %+v", sc)
+	}
+}
+
+func TestRainRate(t *testing.T) {
+	for dbz, want := range map[int]float64{15: 0.32, 30: 2.73, 40: 11.5, 50: 48.6} {
+		if got := RainRate(dbz); math.Abs(got-want)/want > 0.03 {
+			t.Errorf("RainRate(%d) = %.2f, want %.2f", dbz, got, want)
+		}
+	}
+	if durText(42) != "~40 min" || durText(80) != "~1 h 20 min" || durText(120) != "~2 h" {
+		t.Error(durText(42), durText(80), durText(120))
+	}
+	if mmText(0.34) != "0.3" || mmText(12.4) != "12" {
+		t.Error(mmText(0.34), mmText(12.4))
+	}
+}
+
+func TestParseRainReply(t *testing.T) {
+	sent := at(14, 2, 0)
+	cases := []struct {
+		text, kind string
+		at         time.Time
+	}{
+		{"13:45", "start", at(13, 45, 0)},
+		{"started at 13.45", "start", at(13, 45, 0)},
+		{"1345", "start", at(13, 45, 0)},
+		{"now", "start", sent},
+		{"it's raining", "start", sent},
+		{"10 min ago", "start", at(13, 52, 0)},
+		{"100 minutes ago", "start", at(12, 22, 0)},
+		{"stopped 14:00", "end", at(14, 0, 0)},
+		{"rain ended", "end", sent},
+		{"no rain", "none", sent},
+		{"/start", "help", time.Time{}},
+		{"hello", "help", time.Time{}},
+		{"status", "status", time.Time{}},
+	}
+	for _, c := range cases {
+		r, err := ParseRainReply(c.text, sent)
+		if err != nil || r.Kind != c.kind || !r.At.Equal(c.at) {
+			t.Errorf("%q: %+v %v, want %s %s", c.text, r, err, c.kind, c.at.Format("15:04"))
+		}
+	}
+	// 23:50 sent at 00:10 means yesterday.
+	r, err := ParseRainReply("23:50", time.Date(2026, 10, 7, 0, 10, 0, 0, tz))
+	if err != nil || !r.At.Equal(time.Date(2026, 10, 6, 23, 50, 0, 0, tz)) {
+		t.Errorf("past midnight: %+v %v", r, err)
+	}
+	// Sent at 04:00, "15:30" is yesterday, 12.5 h back: too old to be this rain.
+	if _, err := ParseRainReply("15:30", at(4, 0, 0)); err == nil {
+		t.Error("15:30 sent at 04:00: want an error")
+	}
+}
+
+func TestRainTuneFit(t *testing.T) {
+	// 7 Nov 2026: the 13:10 frame forecast 48 min, rain came 35 min later.
+	casts := []store.RainCast{
+		{FrameAt: at(12, 50, 0), StartMin: ptr(72.0)},
+		{FrameAt: at(13, 0, 0), StartMin: ptr(78.0)},
+		{FrameAt: at(13, 10, 0), StartMin: ptr(48.0)},
+		{FrameAt: at(13, 20, 0), StartMin: ptr(58.0)},
+		{FrameAt: at(13, 30, 0), StartMin: ptr(64.0)},
+		{FrameAt: at(13, 40, 0), StartMin: ptr(38.0)}, // under 10 min before: ignored
+		{FrameAt: at(13, 0, 0)},                       // no rain forecast: ignored
+	}
+	r, ok := onsetRatio(at(13, 45, 0), casts)
+	if !ok || math.Abs(r-0.58) > 0.01 {
+		t.Fatalf("ratio %.3f %v, want 0.58", r, ok)
+	}
+	// A lone 0.1 mm gauge tip is no rain start; 0.2 + 0.2 mm is.
+	tips := []GaugeRain{{At: at(11, 50, 0), MM: 0.1}, {At: at(15, 0, 0), MM: 0.2}, {At: at(15, 10, 0), MM: 0.2}}
+	if got := tuneOnsets(tips); len(got) != 1 || !got[0].Equal(at(14, 50, 0)) {
+		t.Fatalf("tune onsets %v", got)
+	}
+	if tr := fitScale([]float64{r}); tr.N != 1 || math.Abs(tr.K-0.834) > 0.005 {
+		t.Fatalf("one report: %+v, want k ≈ 0.83 (shrunk toward 1)", tr)
+	}
+	if tr := fitScale([]float64{0.3, 0.3, 0.3, 0.3, 0.3, 0.3}); tr.K != rainScaleMin {
+		t.Fatalf("clamp: %+v", tr)
+	}
+	if tr := fitScale(nil); tr.K != 1 || tr.N != 0 {
+		t.Fatalf("no data: %+v", tr)
+	}
+	if got := ParseCurve(curveText([]float64{0, 0.04, 1.26, 3, 0, 0.01})); len(got) != 4 || got[2] != 1.3 || got[3] != 3 {
+		t.Fatalf("curve %v", got)
+	}
+}
+
+func TestRainStatus(t *testing.T) {
+	now := at(14, 5, 0)
+	if got := RainStatus(nil, now, tz); !strings.Contains(got, "No radar forecast") {
+		t.Error(got)
+	}
+	if got := RainStatus(&store.RainCast{FrameAt: at(14, 0, 0), Scale: 1}, now, tz); !strings.Contains(got, "No rain heading") {
+		t.Error(got)
+	}
+	c := &store.RainCast{FrameAt: at(14, 0, 0), StartMin: ptr(40.0), EndMin: ptr(100.0), PeakMMH: ptr(6.0), TotalMM: ptr(3.0), Scale: 0.5}
+	got := RainStatus(c, now, tz)
+	for _, want := range []string{"Rain expected around 14:20", "until about 14:50", "Moderate rain, up to 6 mm/h; about 1.5 mm"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("status lacks %q:\n%s", want, got)
+		}
+	}
+	if got := RainStatus(&store.RainCast{FrameAt: at(13, 0, 0)}, now, tz); !strings.Contains(got, "old") {
+		t.Error(got)
 	}
 }

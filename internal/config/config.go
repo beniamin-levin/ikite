@@ -30,7 +30,10 @@ type Config struct {
 	// The storm bot: squall alerts for Kiryat Haim (internal/squall).
 	TelegramStormToken  string
 	TelegramStormChatID string
-	SquallArchiveDir    string
+	// The rain bot (@kyrainbot): rain alerts and Ben's rain-start replies.
+	TelegramRainToken  string
+	TelegramRainChatID string
+	SquallArchiveDir   string
 
 	AlertStartHour int
 	AlertEndHour   int
@@ -80,6 +83,8 @@ func Load() (*Config, error) {
 		TelegramAIChatID:    os.Getenv("TELEGRAM_AI_CHAT_ID"),
 		TelegramStormToken:  os.Getenv("TELEGRAM_STORM_TOKEN"),
 		TelegramStormChatID: os.Getenv("TELEGRAM_STORM_CHAT_ID"),
+		TelegramRainToken:   os.Getenv("TELEGRAM_RAIN_TOKEN"),
+		TelegramRainChatID:  os.Getenv("TELEGRAM_RAIN_CHAT_ID"),
 		SquallArchiveDir:    getenv("SQUALL_ARCHIVE_DIR", "/var/lib/ikite-go/radar"),
 		AlertStartHour:      getenvInt("ALERT_START_HOUR", 8),
 		AlertEndHour:        getenvInt("ALERT_END_HOUR", 17),

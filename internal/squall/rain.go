@@ -3,6 +3,7 @@ package squall
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,16 +69,23 @@ type RainCast struct {
 	// Where that rain is at frame time, from the spot.
 	DistKm, BearingDeg float64
 	Motion             Motion
+	// Spell is the coming (or current) rain spell up to spellMaxMin ahead:
+	// start, end and strength. HasSpell is false when none is in reach.
+	Spell    Spell
+	HasSpell bool
+	// MMH is the disk-mean rain rate every rainStepMin from the frame.
+	MMH []float64
 }
 
 // Raining reports whether the radar shows rain over the spot now.
 func (c RainCast) Raining() bool { return c.ETAMin == 0 }
 
 // rainCurve is, for every step of rainStepMin, the share of the disk wet at
-// the rule's dBZ and the heaviest rain in it.
+// the rule's dBZ, the heaviest rain in it and the disk's mean rain rate.
 type rainCurve struct {
 	frac []float64
 	max  []int
+	mmh  []float64 // mean over the whole disk, dry pixels counting 0
 }
 
 // diskOffsets lists the pixel offsets within r pixels of the centre.
@@ -103,35 +111,59 @@ func upstream(mo Motion, t float64) (east, north float64) {
 	return -mo.VE * t, -mo.VN * t
 }
 
+// RainRate turns radar reflectivity into a rain rate in mm/h (Marshall–Palmer,
+// Z = 200 R^1.6): 15 dBZ ≈ 0.3, 30 ≈ 2.7, 40 ≈ 11.5, 50 ≈ 49 mm/h.
+func RainRate(dbz int) float64 {
+	if dbz <= 0 {
+		return 0
+	}
+	return math.Pow(math.Pow(10, float64(dbz)/10)/200, 1/1.6)
+}
+
 func castCurve(g *Grid, mo Motion, dbz int, radiusKm float64, geo Geometry) rainCurve {
+	return castCurveTo(g, mo, dbz, radiusKm, geo, rainMaxMin)
+}
+
+// castCurveTo follows the rain backwards along the motion for maxMin minutes.
+func castCurveTo(g *Grid, mo Motion, dbz int, radiusKm float64, geo Geometry, maxMin int) rainCurve {
 	disk := diskOffsets(radiusKm / geo.KmPerPx)
 	steps := 0
 	if mo.OK {
-		steps = rainMaxMin / rainStepMin
+		steps = maxMin / rainStepMin
 	}
-	c := rainCurve{frac: make([]float64, steps+1), max: make([]int, steps+1)}
+	c := rainCurve{frac: make([]float64, steps+1), max: make([]int, steps+1), mmh: make([]float64, steps+1)}
 	for k := 0; k <= steps; k++ {
 		e, n := upstream(mo, float64(k*rainStepMin))
 		cx := int(math.Round(geo.TX + e/geo.KmPerPx))
 		cy := int(math.Round(geo.TY - n/geo.KmPerPx))
 		wet := 0
+		var sum float64
 		for _, o := range disk {
 			d := g.At(cx+o[0], cy+o[1])
 			if d >= dbz {
 				wet++
+				sum += RainRate(d)
 				if d > c.max[k] {
 					c.max[k] = d
 				}
 			}
 		}
 		c.frac[k] = float64(wet) / float64(len(disk))
+		c.mmh[k] = sum / float64(len(disk))
 	}
 	return c
 }
 
 // eta is the first step at which the curve reaches minFrac, in minutes.
 func (c rainCurve) eta(minFrac float64) (float64, int) {
+	return c.etaWithin(minFrac, rainMaxMin)
+}
+
+func (c rainCurve) etaWithin(minFrac float64, maxMin int) (float64, int) {
 	for k, f := range c.frac {
+		if k*rainStepMin > maxMin {
+			break
+		}
 		if f >= minFrac && f > 0 {
 			return float64(k * rainStepMin), c.max[k]
 		}
@@ -139,15 +171,109 @@ func (c rainCurve) eta(minFrac float64) (float64, int) {
 	return -1, 0
 }
 
+const (
+	// spellMaxMin: how far ahead the start, end and strength are followed.
+	// At a typical 20–40 km/h that is 60–120 km upstream, well inside the
+	// tile (~120 km west of the spot).
+	spellMaxMin = 180
+	// A spell ends when under endFrac of the disk stays wet for endDryMin.
+	endFrac   = 0.1
+	endDryMin = 10
+)
+
+// Spell is the rain forecast over the spot, in minutes from the frame.
+type Spell struct {
+	StartMin, EndMin float64
+	// EndOpen: still raining at the end of the radar's reach, so EndMin is
+	// a lower bound.
+	EndOpen bool
+	// PeakMMH is the heaviest rain over the disk, MeanMMH the average rain
+	// rate over the disk while it rains, TotalMM what a gauge would collect.
+	PeakMMH, MeanMMH, TotalMM float64
+	PeakDBZ                   int
+}
+
+// spell reads the rain spell that starts at the first step reaching
+// minFrac within spellMaxMin.
+func (c rainCurve) spell(minFrac float64) (Spell, bool) {
+	start, _ := c.etaWithin(minFrac, spellMaxMin)
+	if start < 0 {
+		return Spell{}, false
+	}
+	k0 := int(start) / rainStepMin
+	sp := Spell{StartMin: start, EndOpen: true}
+	dry := 0
+	k := k0
+	for ; k < len(c.frac); k++ {
+		if c.frac[k] < endFrac {
+			dry++
+			if dry*rainStepMin >= endDryMin {
+				k -= dry - 1
+				sp.EndOpen = false
+				break
+			}
+			continue
+		}
+		dry = 0
+	}
+	if k >= len(c.frac) {
+		k = len(c.frac) - 1
+	}
+	end := k
+	if end <= k0 {
+		end = k0 + 1
+	}
+	sp.EndMin = float64(end * rainStepMin)
+	n := 0
+	for j := k0; j < end && j < len(c.frac); j++ {
+		sp.TotalMM += c.mmh[j] * rainStepMin / 60
+		sp.MeanMMH += c.mmh[j]
+		n++
+		if c.max[j] > sp.PeakDBZ {
+			sp.PeakDBZ = c.max[j]
+		}
+	}
+	if n > 0 {
+		sp.MeanMMH /= float64(n)
+	}
+	sp.PeakMMH = RainRate(sp.PeakDBZ)
+	return sp, true
+}
+
+// scaled stretches the spell's times by k (the tuned ETA correction).
+func (sp Spell) scaled(k float64) Spell {
+	if k <= 0 || k == 1 {
+		return sp
+	}
+	sp.StartMin *= k
+	sp.EndMin *= k
+	sp.TotalMM *= k
+	return sp
+}
+
 // RainNowcast projects the frame's rain over the spot.
 func RainNowcast(g *Grid, mo Motion, r RainRule, geo Geometry) RainCast {
-	eta, max := castCurve(g, mo, r.DBZ, r.RadiusKm, geo).eta(r.MinFrac)
-	c := RainCast{ETAMin: eta, MaxDBZ: max, Motion: mo}
-	if eta > 0 {
-		e, n := upstream(mo, eta)
+	cv := castCurveTo(g, mo, r.DBZ, r.RadiusKm, geo, spellMaxMin)
+	eta, max := cv.eta(r.MinFrac)
+	c := RainCast{ETAMin: eta, MaxDBZ: max, Motion: mo, MMH: cv.mmh}
+	c.Spell, c.HasSpell = cv.spell(r.MinFrac)
+	if c.HasSpell && c.Spell.StartMin > 0 {
+		e, n := upstream(mo, c.Spell.StartMin)
 		c.DistKm = math.Hypot(e, n)
 		c.BearingDeg = math.Mod(math.Atan2(e, n)*180/math.Pi+360, 360)
 	}
+	return c
+}
+
+// Scaled applies the tuned ETA correction k (see rainScale) to the forecast.
+func (c RainCast) Scaled(k float64) RainCast {
+	if k <= 0 || k == 1 {
+		return c
+	}
+	if c.ETAMin > 0 {
+		c.ETAMin *= k
+	}
+	c.Spell = c.Spell.scaled(k)
 	return c
 }
 
@@ -183,20 +309,74 @@ func RainAlert(c RainCast, frameAt, now time.Time, r RainRule, confirmed bool) (
 
 func rainHour(t time.Time) bool { return t.Hour() >= rainFromHour && t.Hour() < rainToHour }
 
+// rainMessage is the alert. c is the scaled forecast, eta minutes from now.
 func rainMessage(c RainCast, eta float64, now time.Time, t Target) string {
 	var b strings.Builder
+	arrive := now.Add(minutes(eta))
 	if eta < 5 {
-		fmt.Fprintf(&b, "🌧 Rain about to start at %s (within ~5 min).\n", t.Name)
+		fmt.Fprintf(&b, "🌧 Rain about to start at %s (within ~5 min)", t.Name)
 	} else {
-		arrive := now.Add(time.Duration(eta * float64(time.Minute)))
-		fmt.Fprintf(&b, "🌧 Rain expected at %s in ~%.0f min (around %s).\n", t.Name, eta, arrive.Format("15:04"))
+		fmt.Fprintf(&b, "🌧 Rain expected at %s around %s (in ~%.0f min)", t.Name, arrive.Format("15:04"), eta)
 	}
-	fmt.Fprintf(&b, "%s (%d dBZ), now %.0f km %s", rainWord(c.MaxDBZ), c.MaxDBZ, c.DistKm, compass(c.BearingDeg))
+	if c.HasSpell {
+		sp := c.Spell
+		end := arrive.Add(minutes(sp.EndMin - sp.StartMin))
+		if sp.EndOpen {
+			fmt.Fprintf(&b, ", lasting past %s (the radar sees no end to it yet).\n", end.Format("15:04"))
+		} else {
+			fmt.Fprintf(&b, ", until about %s (%s).\n", end.Format("15:04"), durText(sp.EndMin-sp.StartMin))
+		}
+		fmt.Fprintf(&b, "%s, up to %s mm/h; about %s mm in all.\n", strengthWord(sp.PeakMMH), mmText(sp.PeakMMH), mmText(sp.TotalMM))
+	} else {
+		fmt.Fprintf(&b, ".\n%s (%d dBZ).\n", rainWord(c.MaxDBZ), c.MaxDBZ)
+	}
+	fmt.Fprintf(&b, "Now %.0f km %s", c.DistKm, compass(c.BearingDeg))
 	if c.Motion.OK {
 		fmt.Fprintf(&b, ", moving %s at %s", toward(c.Motion.HeadingDeg), speedText(c.Motion.SpeedKmh))
 	}
-	b.WriteString(".\nRadar (RainViewer): " + radarMapURL)
+	b.WriteString(".\nReply with the time it starts (e.g. 13:45) and the forecast tunes itself.\n")
+	b.WriteString("Forecast: " + rainPageURL)
 	return b.String()
+}
+
+const rainPageURL = "https://ikite.fyi/rain"
+
+// strengthWord names a rain rate (mm/h) the usual way.
+func strengthWord(mmh float64) string {
+	switch {
+	case mmh >= 50:
+		return "Very heavy rain, possibly hail"
+	case mmh >= 10:
+		return "Heavy rain"
+	case mmh >= 2.5:
+		return "Moderate rain"
+	case mmh >= 0.5:
+		return "Light rain"
+	}
+	return "Drizzle"
+}
+
+// mmText prints rain amounts: one decimal under 10, whole numbers above.
+func mmText(v float64) string {
+	if v < 10 {
+		return strconv.FormatFloat(math.Round(v*10)/10, 'f', -1, 64)
+	}
+	return fmt.Sprintf("%.0f", v)
+}
+
+// durText prints a duration in minutes: "~40 min", "~1 h 20 min".
+func durText(m float64) string {
+	r := int(math.Round(m/10)) * 10
+	if r < 10 {
+		r = 10
+	}
+	if r < 60 {
+		return fmt.Sprintf("~%d min", r)
+	}
+	if r%60 == 0 {
+		return fmt.Sprintf("~%d h", r/60)
+	}
+	return fmt.Sprintf("~%d h %d min", r/60, r%60)
 }
 
 // ---- backtest ----

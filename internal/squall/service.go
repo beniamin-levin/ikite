@@ -42,10 +42,13 @@ const (
 
 // Service runs one pass: radar, stations, events, reviews.
 type Service struct {
-	Store      *store.Store
-	Log        *slog.Logger
-	Radar      *Client
-	TG         *telegram.Client
+	Store *store.Store
+	Log   *slog.Logger
+	Radar *Client
+	TG    *telegram.Client
+	// RainTG is the rain bot: rain alerts and Ben's replies. Unset, rain
+	// alerts go to TG and no replies are read.
+	RainTG     *telegram.Client
 	ArchiveDir string
 	TZ         *time.Location
 	Target     Target
@@ -83,6 +86,9 @@ func (s *Service) Run(now time.Time) error {
 	now = now.In(s.TZ)
 	p := s.Params()
 	var errs []string
+	if err := s.rainReplyStep(now); err != nil {
+		s.Log.Warn("rain replies", "err", err) // retried next minute
+	}
 	if err := s.radarStep(now, p); err != nil {
 		s.Log.Error("squall radar", "err", err)
 		errs = append(errs, "radar: "+err.Error())
@@ -106,6 +112,12 @@ func (s *Service) Run(now time.Time) error {
 	if err := s.eventStep(now); err != nil {
 		s.Log.Error("squall events", "err", err)
 		errs = append(errs, "events: "+err.Error())
+	}
+	if err := s.rainModelStep(now); err != nil {
+		s.Log.Warn("rain model", "err", err) // retried in half an hour
+	}
+	if err := s.rainDailyTune(now); err != nil {
+		s.Log.Warn("rain tune", "err", err)
 	}
 	if err := s.dailyReview(now); err != nil {
 		s.Log.Error("squall daily review", "err", err)
@@ -141,6 +153,7 @@ func (s *Service) radarStep(now time.Time, p Params) error {
 	var newestRain RainCast
 	var newestConfirmed bool
 	lastAt, lastETA := s.lastRainCast()
+	scale := s.rainScale()
 	for _, f := range frames {
 		at := f.Time.In(s.TZ)
 		if last != nil && !at.After(last.FrameAt) {
@@ -174,6 +187,9 @@ func (s *Service) radarStep(now time.Time, p Params) error {
 		if err := s.Store.SetSetting(rainLastKey, fmt.Sprintf("%s %g", at.Format(time.DateTime), rc.ETAMin)); err != nil {
 			return err
 		}
+		if err := s.Store.UpsertRainCast(castRow(at, now, rc, scale)); err != nil {
+			return err
+		}
 		prev, prevAt = g, at
 		newest = &ReplayFrame{FrameAt: at, AvailAt: now, Grid: g, Motion: mo}
 		newestScan, newestRain, newestConfirmed = sc, rc, confirmed
@@ -194,7 +210,7 @@ func (s *Service) radarStep(now time.Time, p Params) error {
 	if err := s.squallAlert(now, newest, newestScan, p); err != nil {
 		return err
 	}
-	return s.rainAlert(now, newest.FrameAt, newestRain, rule, newestConfirmed)
+	return s.rainAlert(now, newest.FrameAt, newestRain.Scaled(scale), rule, newestConfirmed)
 }
 
 // lastRainCast reads the previous frame's rain forecast.
@@ -232,7 +248,15 @@ func (s *Service) rainAlert(now, frameAt time.Time, c RainCast, r RainRule, conf
 	if recent, err := s.sentSince("rain", now.Add(-rainQuiet)); err != nil || recent {
 		return err
 	}
-	return s.send("rain", now, &frameAt, &eta, rainMessage(c, eta, now, s.Target))
+	msg := rainMessage(c, eta, now, s.Target)
+	err := s.sendVia(s.rainBot(), "rain", now, &frameAt, &eta, msg)
+	if err != nil && s.rainBot() != s.TG {
+		// The rain bot failed (not started, token revoked): the storm bot
+		// still gets the alert out.
+		s.Log.Warn("rain bot send failed; using the storm bot", "err", err)
+		return s.send("rain", now, &frameAt, &eta, msg)
+	}
+	return err
 }
 
 // squallAlert sends the radar squall alert when the newest frame calls for it.
@@ -855,7 +879,11 @@ func (s *Service) sentSince(kind string, since time.Time) (bool, error) {
 }
 
 func (s *Service) send(kind string, now time.Time, frameAt *time.Time, eta *float64, msg string) error {
-	if err := s.TG.Send(msg); err != nil {
+	return s.sendVia(s.TG, kind, now, frameAt, eta, msg)
+}
+
+func (s *Service) sendVia(tg *telegram.Client, kind string, now time.Time, frameAt *time.Time, eta *float64, msg string) error {
+	if err := tg.Send(msg); err != nil {
 		return fmt.Errorf("telegram %s: %w", kind, err)
 	}
 	s.Log.Info("squall alert sent", "kind", kind)
@@ -1298,3 +1326,69 @@ func timeline(frames []rainFrame, r RainRule, from, to time.Time) {
 	}
 	fmt.Println("   " + b.String())
 }
+
+// RainTimeline prints, for every radar frame in [from, to], what the live
+// rain forecast said (start, end, strength) and the rain gauge beside it.
+// With save it also stores the forecasts (rain_cast); it never sends.
+func (s *Service) RainTimeline(from, to time.Time, save bool) error {
+	rows, err := s.Store.ListSquallFrames(from.Add(-20*time.Minute), to)
+	if err != nil {
+		return err
+	}
+	gauge, err := s.Store.ListGaugeRain(rainGaugeLoc, from, to.Add(3*time.Hour))
+	if err != nil {
+		return err
+	}
+	geo, rule, k := s.geo(), DefaultRainRule(), s.rainScale()
+	fmt.Printf("eta correction ×%.2f\n", k)
+	var prev *Grid
+	var prevAt time.Time
+	for _, r := range rows {
+		g := s.loadGrid(r.PNGFile)
+		if g == nil {
+			continue
+		}
+		var mo Motion
+		if r.MotionOK && r.SpeedKmh != nil && r.HeadingDeg != nil {
+			mo = storedMotion(*r.SpeedKmh, *r.HeadingDeg)
+		}
+		mo = rainMotion(mo, prev, g, geo, r.FrameAt.Sub(prevAt).Minutes())
+		prev, prevAt = g, r.FrameAt
+		if r.FrameAt.Before(from) {
+			continue
+		}
+		c := RainNowcast(g, mo, rule, geo)
+		if save {
+			if err := s.Store.UpsertRainCast(castRow(r.FrameAt, r.FetchedAt, c, k)); err != nil {
+				return err
+			}
+		}
+		cv := castCurveTo(g, mo, rule.DBZ, rule.RadiusKm, geo, 30)
+		line := fmt.Sprintf("%s eta %3.0f now %.2f/%2d  in10 %.2f in20 %.2f in30 %.2f", r.FrameAt.Format("15:04"), c.ETAMin, cv.frac[0], cv.max[0],
+			fracAt(cv.frac, 5), fracAt(cv.frac, 10), fracAt(cv.frac, 15))
+		if mo.OK {
+			line += fmt.Sprintf(" motion %.0f>%s", mo.SpeedKmh, compass(mo.HeadingDeg))
+		}
+		if c.HasSpell {
+			sp := c.Spell
+			line += fmt.Sprintf(" | spell %s–%s open=%v peak %d dBZ %.1f mm/h mean %.1f total %.1f mm", r.FrameAt.Add(minutes(sp.StartMin)).Format("15:04"),
+				r.FrameAt.Add(minutes(sp.EndMin)).Format("15:04"), sp.EndOpen, sp.PeakDBZ, sp.PeakMMH, sp.MeanMMH, sp.TotalMM)
+		}
+		fmt.Println(line)
+	}
+	for _, g := range gauge {
+		if g.MM > 0 {
+			fmt.Printf("gauge %s %.1f mm\n", g.At.Format("15:04"), g.MM)
+		}
+	}
+	return nil
+}
+
+func fracAt(v []float64, k int) float64 {
+	if k < len(v) {
+		return v[k]
+	}
+	return -1
+}
+
+func minutes(m float64) time.Duration { return time.Duration(m * float64(time.Minute)) }

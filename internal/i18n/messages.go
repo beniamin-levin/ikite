@@ -17,6 +17,9 @@ var enMessages = map[string]string{
 	"nav.forecast":       "Forecast",
 	"nav.rating":         "Rating",
 	"nav.best":           "Best days",
+	"nav.rain":           "Rain",
+	"title.rain":         "ikite — Rain forecast, Kiryat Haim",
+	"rain.heading":       "Rain forecast — Kiryat Haim / Kiryat Yam",
 
 	"title.best":        "ikite — Best kite days",
 	"best.heading":      "Best kite days",
@@ -346,6 +349,7 @@ var heMessages = map[string]string{
 	"nav.forecast":       "תחזית",
 	"nav.rating":         "דירוג",
 	"nav.best":           "הימים הטובים",
+	"nav.rain":           "גשם",
 
 	"title.best":        "ikite — הימים הטובים לקייט",
 	"best.heading":      "הימים הטובים לקייט",

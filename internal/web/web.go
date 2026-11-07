@@ -174,6 +174,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/prediction", s.handlePredictionAPI)
 	mux.HandleFunc("GET /forecast", s.handleForecast)
 	mux.HandleFunc("GET /best", s.handleBest)
+	mux.HandleFunc("GET /rain", s.handleRain)
 	mux.HandleFunc("GET /spots/rating", s.handleSpotsRating)
 	mux.HandleFunc("GET /spots/map", s.handleSpotsMap)
 	mux.HandleFunc("GET /spots/details", s.handleSpotDetails)

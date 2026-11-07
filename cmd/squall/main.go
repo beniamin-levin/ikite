@@ -4,6 +4,7 @@ import (
 	"flag"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/ben/ikite-go/internal/config"
@@ -22,6 +23,8 @@ func main() {
 	backfillTo := flag.String("backfill-lightning-to", "", "…until this local time")
 	dryTune := flag.Bool("dry-tune", false, "replay the tuning window and re-fit the rules without saving or sending anything; log the cost")
 	rainBacktest := flag.Bool("rain-backtest", false, "replay the radar archive with every candidate rain rule against the rain gauge; print the scores")
+	rainTimeline := flag.String("rain-timeline", "", "print the rain forecast of every radar frame between two local times (2006-01-02T15:04,2006-01-02T15:04) and the gauge")
+	rainSave := flag.Bool("rain-save", false, "with -rain-timeline: also store each frame's forecast in rain_cast")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -42,11 +45,16 @@ func main() {
 	if !tg.Enabled() {
 		log.Warn("squall: TELEGRAM_STORM_TOKEN / TELEGRAM_STORM_CHAT_ID not set; alerts are recorded but not sent")
 	}
+	rainTG := telegram.New(cfg.TelegramRainToken, cfg.TelegramRainChatID)
+	if !rainTG.Enabled() {
+		log.Warn("squall: TELEGRAM_RAIN_TOKEN / TELEGRAM_RAIN_CHAT_ID not set; rain alerts go to the storm bot")
+	}
 	svc := &squall.Service{
 		Store:      store.New(sqlDB),
 		Log:        log,
 		Radar:      squall.NewClient(),
 		TG:         tg,
+		RainTG:     rainTG,
 		ArchiveDir: cfg.SquallArchiveDir,
 		TZ:         cfg.Timezone,
 		Target:     squall.KiryatHaim,
@@ -62,6 +70,24 @@ func main() {
 		n, err := svc.BackfillLightning(from, to, time.Now().In(cfg.Timezone))
 		log.Info("lightning backfill", "frames", n, "err", err)
 		if err != nil {
+			os.Exit(1)
+		}
+		return
+	}
+	if *rainTimeline != "" {
+		parts := strings.Split(*rainTimeline, ",")
+		var from, to time.Time
+		var err1, err2 error
+		if len(parts) == 2 {
+			from, err1 = time.ParseInLocation("2006-01-02T15:04", parts[0], cfg.Timezone)
+			to, err2 = time.ParseInLocation("2006-01-02T15:04", parts[1], cfg.Timezone)
+		}
+		if len(parts) != 2 || err1 != nil || err2 != nil {
+			log.Error("rain timeline: want FROM,TO")
+			os.Exit(2)
+		}
+		if err := svc.RainTimeline(from, to, *rainSave); err != nil {
+			log.Error("rain timeline", "err", err)
 			os.Exit(1)
 		}
 		return

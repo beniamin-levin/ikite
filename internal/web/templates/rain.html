@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="{{lang}}" dir="{{dir}}" data-theme="{{theme}}">
+<head>
+  <meta charset="UTF-8" />
+  <title>{{T "title.rain"}}</title>
+  {{template "head_common" .}}
+  <meta http-equiv="refresh" content="300" />
+  <style>
+    .rain-card { margin-bottom: 16px; }
+    .rain-card h2 { margin: 0 0 8px; font-size: 1.1rem; }
+    .rain-head { font-size: 1.25rem; font-weight: 700; margin: 0 0 6px; }
+    .rain-head.dry { color: var(--muted); font-weight: 600; font-size: 1.05rem; }
+    .rain-facts { margin: 0 0 4px; }
+    .rain-note { color: var(--muted); font-size: 0.85rem; margin: 6px 0 0; }
+    .rain-chip { display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 0.85rem; font-weight: 600; color: #fff; }
+    .rain-chart { display: flex; align-items: flex-end; gap: 2px; height: 90px; margin: 12px 0 18px; border-bottom: 1px solid var(--line); position: relative; }
+    .rain-chart .bar { flex: 1 1 0; position: relative; height: 100%; display: flex; align-items: flex-end; }
+    .rain-chart .bar i { display: block; width: 100%; border-radius: 3px 3px 0 0; }
+    .rain-chart .bar.dim i { opacity: 0.4; }
+    .rain-chart .bar span { position: absolute; top: 100%; inset-inline-start: 0; font-size: 0.7rem; color: var(--muted); white-space: nowrap; padding-top: 2px; }
+    .rain-chart.small { height: 44px; margin: 4px 0 16px; gap: 1px; }
+    .r1 { background: #7cc4f0; } .r2 { background: #2f8fd8; } .r3 { background: #1f5fbf; }
+    .r4 { background: #7b3fc4; } .r5 { background: #d0342c; } .r0 { background: transparent; }
+    .rain-table { border-collapse: collapse; width: 100%; font-size: 0.9rem; }
+    .rain-table th, .rain-table td { padding: 5px 6px; text-align: start; white-space: nowrap; border-bottom: 1px solid var(--line); }
+    .rain-table th { color: var(--muted); font-weight: 500; }
+    .rain-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    .rain-day { display: flex; justify-content: space-between; font-size: 0.85rem; font-weight: 600; }
+    .rain-day em { color: var(--muted); font-style: normal; font-weight: 400; }
+    .rain-events { list-style: none; padding: 0; margin: 0; font-size: 0.9rem; }
+    .rain-events li { padding: 5px 0; border-bottom: 1px solid var(--line); }
+    .rain-events b { display: inline-block; min-width: 9.5em; color: var(--muted); font-weight: 500; }
+    .rain-events .rep { color: var(--accent-text); font-weight: 600; }
+    .rain-legend span { display: inline-block; margin-inline-end: 10px; font-size: 0.8rem; color: var(--muted); }
+    .rain-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-inline-end: 4px; vertical-align: -1px; }
+  </style>
+</head>
+<body>
+  {{template "nav" .}}
+  <main class="page" dir="ltr">
+    <h1>{{T "rain.heading"}}</h1>
+
+    <section class="card rain-card">
+      <h2>Radar, next 3 hours</h2>
+      {{with .Radar}}
+        {{if .Missing}}<p class="rain-head dry">No radar forecast yet.</p>
+        {{else if .Stale}}<p class="rain-head dry">The radar forecast is out of date (last frame {{.Frame}}).</p>
+        {{else if .Dry}}<p class="rain-head dry">No rain heading for Kiryat Haim / Kiryat Yam in the next 3 hours.{{if .Ended}} The last rain ended about {{.Ended}}.{{end}}</p>
+        {{else}}
+          <p class="rain-head">{{if .Raining}}Raining now{{else}}Rain from {{.Start}}{{end}}{{if .EndOpen}}, lasting past {{.End}}{{else}} to {{.End}}{{end}}</p>
+          <p class="rain-facts">{{if .In}}Starts in {{.In}}, lasts {{.Dur}}.{{else}}{{if .EndOpen}}No end in sight on the radar yet.{{else}}Lasts {{.Dur}} more.{{end}}{{end}}</p>
+          {{if .Strength}}<p class="rain-facts"><span class="rain-chip {{.CSS}}">{{.Strength}}</span> up to {{.Peak}} mm/h{{if .Total}}, about {{.Total}} mm in all{{end}}.</p>{{end}}
+          {{if .Where}}<p class="rain-facts">{{.Where}}.</p>{{end}}
+          <div class="rain-chart" role="img" aria-label="Forecast rain rate, 10-minute steps">
+            {{range .Bars}}<div class="bar" title="{{.Title}}"><i class="{{.CSS}}" style="height:{{.Pct}}%"></i>{{if .Label}}<span>{{.Label}}</span>{{end}}</div>{{end}}
+          </div>
+        {{end}}
+        {{if not .Missing}}<p class="rain-note">From the radar frame of {{.Frame}}; it updates every 10 minutes. Times are for the Kiryat Haim beach.</p>{{end}}
+      {{end}}
+      {{if .Tune}}<p class="rain-note">{{.Tune}}</p>{{end}}
+    </section>
+
+    <section class="card rain-card">
+      <h2>Forecast, next 3 days</h2>
+      {{if .Periods}}
+      <div class="rain-scroll">
+        <table class="rain-table">
+          <thead><tr><th>Day</th><th>From–to</th><th>Strength</th><th>Peak</th><th>Total</th><th>Chance</th></tr></thead>
+          <tbody>
+            {{range .Periods}}
+            <tr><td>{{.Day}}</td><td>{{.Start}}–{{.End}} <span class="rain-note">({{.Dur}})</span></td><td><span class="rain-chip {{.CSS}}">{{.Strength}}</span></td><td>{{.Peak}} mm/h</td><td>{{.Total}} mm</td><td>{{.Chance}}</td></tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+      {{else}}<p class="rain-head dry">No rain in the model forecast for the next 3 days.</p>{{end}}
+      {{range .Days}}
+      <div class="rain-day" style="margin-top:12px"><span>{{.Label}}</span><em>{{.Total}}</em></div>
+      <div class="rain-chart small" role="img" aria-label="Hourly rain, {{.Label}}">
+        {{range .Bars}}<div class="bar{{if .Dim}} dim{{end}}" title="{{.Title}}"><i class="{{.CSS}}" style="height:{{.Pct}}%"></i>{{if .Label}}<span>{{.Label}}</span>{{end}}</div>{{end}}
+      </div>
+      {{end}}
+      <p class="rain-note">Hourly weather-model rain (Open-Meteo best match){{if .ModelAt}}, fetched {{.ModelAt}}{{end}}. Faded bars: under 40% chance. Models get the day right more often than the hour; the radar card above is the one to trust for the next few hours.</p>
+      <p class="rain-note rain-legend"><span><i class="r1"></i>drizzle</span><span><i class="r2"></i>light</span><span><i class="r3"></i>moderate</span><span><i class="r4"></i>heavy</span><span><i class="r5"></i>very heavy</span></p>
+    </section>
+
+    <section class="card rain-card">
+      <h2>Last 7 days</h2>
+      {{if .Events}}
+      <ul class="rain-events">
+        {{range .Events}}<li><b>{{.When}}</b> {{if .Report}}<span class="rep">{{.Text}}</span> (your report){{else}}{{.Text}}{{end}}</li>{{end}}
+      </ul>
+      {{else}}<p class="rain-note">No rain alerts or reports this week.</p>{{end}}
+      <p class="rain-note">Rain alerts come from the KY rain bot on Telegram. Reply to it with the time the rain started (for example <b>13:45</b>, <b>now</b> or <b>10 min ago</b>), <b>stopped 14:30</b> when it ends, or <b>no rain</b> if a forecast rain never came. Each reported start tunes the radar timing; <b>status</b> shows the current forecast.</p>
+    </section>
+  </main>
+</body>
+</html>
