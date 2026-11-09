@@ -15,7 +15,13 @@ import (
 
 const (
 	// Calibrate on the last estimateHistoryDays of same-day forecasts vs the meter.
-	estimateHistoryDays = 60
+	// 30 days, not 60, since 9 Nov 2026: walk-forward over 45 days, 11 spots,
+	// 5,316 hours (`estimate -backtest 45`), error 1.94 → 1.92 kt, Kiryat Yam
+	// 2.32 → 2.24, Kiryat Haim 2.11 → 2.09, 77% of hours in the range instead of
+	// 75%. The models' errors change with the season (summer sea breeze →
+	// autumn fronts) and two months averaged the old regime in. 21 days and a
+	// 14-day half-life weighting were no better.
+	estimateHistoryDays = 30
 	// Kiting hours — the same window the forecast overview shows, and the only
 	// hours the meters reliably cover.
 	estimateFromHour = 6

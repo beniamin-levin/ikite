@@ -98,7 +98,10 @@ func (s *EstimateService) Backtest(w io.Writer, now time.Time, days int) error {
 	with := func(f func(*estimate.Options)) estimateSetup {
 		o := cur
 		f(&o)
-		return estimateSetup{estimateHistoryDays, false, o}
+		return estimateSetup{historyDays: estimateHistoryDays, opt: o}
+	}
+	withDays := func(n int) estimateSetup {
+		return estimateSetup{historyDays: n, opt: cur}
 	}
 	methods := []struct {
 		name  string
@@ -106,8 +109,9 @@ func (s *EstimateService) Backtest(w io.Writer, now time.Time, days int) error {
 	}{
 		{"no direction, no strength", with(func(o *estimate.Options) { *o = estimate.Options{} })},
 		{"direction only           ", with(func(o *estimate.Options) { o.ByStrength = false })},
-		{"current                  ", estimateSetup{estimateHistoryDays, false, cur}},
-		{"+ archive                ", estimateSetup{estimateHistoryDays, true, cur}},
+		{"current                  ", defaultSetup},
+		{"21 days                  ", withDays(21)},
+		{"60 days                  ", withDays(60)},
 	}
 	maxDays := 0
 	for _, m := range methods {

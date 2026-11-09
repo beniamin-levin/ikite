@@ -4,6 +4,7 @@ import (
 	"flag"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/ben/ikite-go/internal/collector"
@@ -17,6 +18,7 @@ func main() {
 	backtest := flag.Int("backtest", 0, "score the calibration methods over this many past days (nothing is written)")
 	nowcast := flag.Bool("nowcast", false, "re-issue the rest of today from the meters (hourly)")
 	nowcastBacktest := flag.Int("nowcast-backtest", 0, "score the hourly nowcast settings over this many past days (nothing is written)")
+	explain := flag.String("explain", "", "print how the estimate for SPOT on DATE was built, model by model (e.g. kh:2026-11-08); nothing is written")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -37,6 +39,19 @@ func main() {
 	if *nowcastBacktest > 0 {
 		if err := svc.NowcastBacktest(os.Stdout, time.Now(), *nowcastBacktest); err != nil {
 			log.Error("nowcast backtest failed", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *explain != "" {
+		spot, date, _ := strings.Cut(*explain, ":")
+		day, err := time.ParseInLocation("2006-01-02", date, cfg.Timezone)
+		if err != nil {
+			log.Error("explain: want SPOT:YYYY-MM-DD", "err", err)
+			os.Exit(1)
+		}
+		if err := svc.Explain(os.Stdout, spot, day); err != nil {
+			log.Error("explain failed", "err", err)
 			os.Exit(1)
 		}
 		return

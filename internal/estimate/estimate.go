@@ -473,6 +473,35 @@ func (c Calibration) Estimate(hour int, fs []Forecast) (Point, bool) {
 	return p, true
 }
 
+// Part is one model's share of an hour's estimate (for explaining it).
+type Part struct {
+	Model            string
+	Raw, Bias, Value float64 // forecast, its learned bias, and forecast − bias
+	Weight           float64 // share of the blend, 0–1
+}
+
+// Parts lists each calibrated model's contribution to Estimate(hour, fs).
+func (c Calibration) Parts(hour int, fs []Forecast) []Part {
+	var out []Part
+	var den float64
+	seen := map[string]bool{}
+	for _, f := range fs {
+		m, ok := c.Models[f.Model]
+		if !ok || seen[f.Model] {
+			continue
+		}
+		seen[f.Model] = true
+		bias, variance := c.windCal(m, hour, f)
+		out = append(out, Part{Model: f.Model, Raw: f.Wind, Bias: bias, Value: math.Max(f.Wind-bias, 0), Weight: 1 / variance})
+		den += 1 / variance
+	}
+	for i := range out {
+		out[i].Weight /= den
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Weight > out[j].Weight })
+	return out
+}
+
 // ModelNames lists the calibrated models, most reliable first.
 func (c Calibration) ModelNames() []string {
 	out := make([]string, 0, len(c.Models))
