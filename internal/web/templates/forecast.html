@@ -767,6 +767,9 @@
         {{with .Strongest}}
         <p class="expected-strongest">{{T "forecast.est_strongest"}} <strong>{{.When}}</strong> · <strong><span dir="ltr">{{.Wind}} kt</span></strong> {{T "forecast.est_likely" .Low .High}} · {{T "forecast.est_gusts" .Gust}}{{if .Dir}} · <span dir="ltr">{{.Dir}}</span>{{end}}</p>
         {{end}}
+        {{with .Upside}}
+        <p class="expected-strongest expected-upside" title="{{T "forecast.est_upside_title"}}">{{T "forecast.est_upside"}} {{range $i, $u := .}}{{if $i}}, {{end}}<strong>{{$u.Day}}</strong> <span dir="ltr">{{T "forecast.est_upside_to" $u.High}}</span>{{end}}</p>
+        {{end}}
       </div>
       {{/* LTR on purpose: time runs left to right on every chart on the site. */}}
       <div class="expected-scroll" dir="ltr"><div id="expectedChart" class="expected-chart"></div></div>

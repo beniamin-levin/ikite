@@ -72,3 +72,19 @@ func TestFindStrongestIgnoresThePast(t *testing.T) {
 		t.Fatal("only past hours — nothing to headline")
 	}
 }
+
+func TestFindUpside(t *testing.T) {
+	e := []models.WindEstimate{
+		est("2026-11-08", 9, 16),  // past, and a morning hour
+		est("2026-11-08", 15, 12), // range top 14: not flagged
+		est("2026-11-09", 10, 15), // morning: offshore land breeze, not flagged
+		est("2026-11-09", 15, 13), // range top 15: flagged
+		est("2026-11-09", 16, 14), // range top 16: the day's figure
+		est("2026-11-11", 14, 13),
+	}
+	now := time.Date(2026, 11, 8, 8, 0, 0, 0, time.UTC)
+	got := findUpside(e, now, "en")
+	if len(got) != 2 || got[0] != (upsideDay{"Mon 9", "16"}) || got[1] != (upsideDay{"Wed 11", "15"}) {
+		t.Fatalf("upside = %+v", got)
+	}
+}

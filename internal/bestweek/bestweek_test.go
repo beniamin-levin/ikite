@@ -60,3 +60,31 @@ func TestKiteSizeAndCompass(t *testing.T) {
 		t.Fatal("compass")
 	}
 }
+
+// Yesterday's shape (8 Nov 2026): the estimate says 11–12, the range top 15+.
+// A 16 kt range top at 09:00 (offshore land breeze) does not count.
+func TestUpsideFlagsAStrongAfternoon(t *testing.T) {
+	day := time.Date(2026, 11, 8, 0, 0, 0, 0, time.UTC)
+	rows := map[string][]models.WindEstimate{
+		"ky": est("ky", day, map[int]float64{9: 14, 13: 11, 14: 12, 15: 13, 16: 12}, 330),
+		"kh": est("kh", day, map[int]float64{9: 14, 13: 11, 14: 12, 15: 12, 16: 12}, 330),
+	}
+	days := Plan(rows, day, 2)
+	b := days[0].Best()
+	// Range top = wind + 2; KY/KH at 15:00 averages 12.5 → 14.5: not yet.
+	if b.Upside != 0 {
+		t.Fatalf("upside %.1f, want 0 (14.5 is under 15)", b.Upside)
+	}
+	rows["kh"] = est("kh", day, map[int]float64{9: 14, 13: 11, 14: 12, 15: 14, 16: 12}, 330)
+	days = Plan(rows, day, 2)
+	if b := days[0].Best(); b.Upside != 15.5 {
+		t.Fatalf("upside %.1f, want 15.5", b.Upside)
+	}
+	msg := Message(days, "")
+	if !strings.Contains(msg, "· 12–18 kt · could be stronger") {
+		t.Fatalf("message:\n%s", msg)
+	}
+	if IsUpside(9, 20) || !IsUpside(11, 15) || IsUpside(18, 14.9) {
+		t.Fatal("IsUpside bounds")
+	}
+}

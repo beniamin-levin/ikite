@@ -25,6 +25,26 @@ const (
 	ToHour   = 19
 )
 
+// The upside: on the best days every model forecasts too little (8 Nov 2026,
+// KY/KH 15–17 kt measured against an estimate of 11–12), so the estimate's
+// own number almost never says "strong". The top of its likely range does:
+// over the 60 days to 9 Nov, of the 11 KY/KH days whose meter reached 15 kt
+// in the afternoon, the estimate called 15 on one and the range top on 10. Of
+// the 21 days the range top said 15+, 10 reached 15 and 3 stayed under 12;
+// in a single hour the meter beat the range top 13% of the time
+// (`estimate -upside-backtest 60`). Afternoon hours only: a morning range top
+// is mostly the offshore land breeze.
+const (
+	UpsideWind     = 15.0
+	UpsideFromHour = 11
+	UpsideToHour   = 18
+)
+
+// IsUpside reports whether an hour's range top makes it a "could reach" hour.
+func IsUpside(hour int, high float64) bool {
+	return hour >= UpsideFromHour && hour <= UpsideToHour && high >= UpsideWind
+}
+
 // Group is one spot on the summary. KY and KH are one spot for wind, so their
 // estimates are averaged hour by hour.
 type Group struct {
@@ -64,6 +84,9 @@ type SpotDay struct {
 	// without one); MaxGust the highest gust in it.
 	Low, High, MaxGust float64
 	Peak               Hour // the windiest hour of the day (of the run, if any)
+	// Upside is the highest afternoon range top when it reaches UpsideWind
+	// (the day could turn out strong), else 0.
+	Upside float64
 }
 
 // Gusty reports whether the peak hour's gusts run well above the mean.
@@ -292,6 +315,11 @@ func scoreDay(g Group, hours []Hour) SpotDay {
 		d.Low, d.High = d.Peak.Low, d.Peak.High
 	}
 	d.Low = math.Max(0, d.Low)
+	for _, h := range hours {
+		if IsUpside(h.Hour, h.High) && h.High > d.Upside {
+			d.Upside = h.High
+		}
+	}
 	return d
 }
 
@@ -317,9 +345,15 @@ func Message(days []Day, siteURL string) string {
 		label := d.Date.Format("Mon 02/01")
 		if !d.Kiteable() {
 			fmt.Fprintf(&b, "\n%s · nothing kiteable", label)
+			if best.Upside > 0 {
+				b.WriteString(", could be stronger")
+			}
 			continue
 		}
 		fmt.Fprintf(&b, "\n%s · %s · %.0f–%.0f kt", label, best.Group.Name, best.Mean, best.MaxGust)
+		if best.Upside > 0 {
+			b.WriteString(" · could be stronger")
+		}
 	}
 	if siteURL != "" {
 		b.WriteString("\n\n" + siteURL)

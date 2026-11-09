@@ -1957,6 +1957,7 @@ func (s *Server) handleForecast(w http.ResponseWriter, r *http.Request) {
 	// measured so far, so the chart shows how the estimate is tracking today.
 	var expectedChartJSON template.JS
 	var strongest *strongestHour
+	var upside []upsideDay
 	var nowcastAt string
 	sw.lap("build")
 	if estRows, err := s.Store.ListWindEstimate(selected, fromDate, toDate.AddDate(0, 0, 1)); err != nil {
@@ -1982,6 +1983,7 @@ func (s *Server) handleForecast(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		strongest = findStrongest(estRows, now, lang)
+		upside = findUpside(estRows, now, lang)
 	}
 
 	sw.lap("estimate")
@@ -2003,6 +2005,7 @@ func (s *Server) handleForecast(w http.ResponseWriter, r *http.Request) {
 		"Accuracy":            accuracy,
 		"ExpectedChart":       expectedChartJSON,
 		"Strongest":           strongest,
+		"Upside":              upside,
 		"NowcastAt":           nowcastAt,
 		"HasData":             len(dayCards) > 0,
 		"DayCards":            dayCards,
@@ -2699,6 +2702,7 @@ type bestRow struct {
 	KiteBand int
 	Gusty    bool
 	Kiteable bool
+	Upside   int // could reach this (range top ≥ 15 kt in the afternoon); 0 = no
 	Cells    []bestCell
 }
 
@@ -2750,6 +2754,7 @@ func (s *Server) handleBest(w http.ResponseWriter, r *http.Request) {
 				KiteBand: bestweek.KiteBand(sd.Mean),
 				Gusty:    sd.Gusty(),
 				Kiteable: sd.RunHours >= 2,
+				Upside:   int(math.Round(sd.Upside)),
 			}
 			byHour := map[int]bestweek.Hour{}
 			for _, h := range sd.Hours {

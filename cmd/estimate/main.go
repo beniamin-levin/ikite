@@ -19,6 +19,7 @@ func main() {
 	nowcast := flag.Bool("nowcast", false, "re-issue the rest of today from the meters (hourly)")
 	nowcastBacktest := flag.Int("nowcast-backtest", 0, "score the hourly nowcast settings over this many past days (nothing is written)")
 	explain := flag.String("explain", "", "print how the estimate for SPOT on DATE was built, model by model (e.g. kh:2026-11-08); nothing is written")
+	upsideBacktest := flag.Int("upside-backtest", 0, "score candidate 'could reach' figures over this many past days (nothing is written)")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -39,6 +40,13 @@ func main() {
 	if *nowcastBacktest > 0 {
 		if err := svc.NowcastBacktest(os.Stdout, time.Now(), *nowcastBacktest); err != nil {
 			log.Error("nowcast backtest failed", "err", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if *upsideBacktest > 0 {
+		if err := svc.UpsideBacktest(os.Stdout, time.Now(), *upsideBacktest); err != nil {
+			log.Error("upside backtest failed", "err", err)
 			os.Exit(1)
 		}
 		return

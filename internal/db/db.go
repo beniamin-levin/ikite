@@ -99,12 +99,14 @@ func seedLegacyMigrations(db *sql.DB, paths []string) error {
 		column string
 		index  string
 	}{
-		"003_spot_collect.sql":           {table: "spots", column: "collect"},
-		"004_spot_schedule.sql":          {table: "spots", column: "collect_interval_min"},
-		"006_wind_humidity_pressure.sql": {table: "wind_data", column: "humidity"},
-		"007_windguru_forecast.sql":           {table: "spots", column: "windguru_id"},
+		"003_spot_collect.sql":              {table: "spots", column: "collect"},
+		"004_spot_schedule.sql":             {table: "spots", column: "collect_interval_min"},
+		"006_wind_humidity_pressure.sql":    {table: "wind_data", column: "humidity"},
+		"007_windguru_forecast.sql":         {table: "spots", column: "windguru_id"},
 		"008_wind_forecast_windguru_id.sql": {table: "wind_forecast", column: "windguru_id"},
-		"010_wind_data_unique.sql":        {index: "uk_wind_data_period_location"},
+		"010_wind_data_unique.sql":          {index: "uk_wind_data_period_location"},
+		// Applied by hand on 8 Nov 2026 (online, while the site ran).
+		"035_wind_forecast_location_index.sql": {index: "idx_wind_forecast_location_date"},
 	}
 	for _, path := range paths {
 		name := filepath.Base(path)
@@ -224,14 +226,28 @@ func execStatements(db *sql.DB, raw string) error {
 	return nil
 }
 
+// splitSQL splits a migration into statements on ";". Whole-line "--"
+// comments are dropped before the split: a ";" in a comment once cut 035
+// mid-sentence and the server would not start (9 Nov 2026). A trailing
+// "-- note" after a ";" becomes a leading comment line of the next part and
+// is dropped the same way, so a comment-only tail is not sent as a query.
 func splitSQL(s string) []string {
-	parts := strings.Split(s, ";")
-	out := make([]string, 0, len(parts))
-	for _, p := range parts {
-		p = strings.TrimSpace(p)
-		if p != "" {
+	var out []string
+	for _, p := range strings.Split(dropCommentLines(s), ";") {
+		if p = strings.TrimSpace(dropCommentLines(p)); p != "" {
 			out = append(out, p)
 		}
 	}
 	return out
+}
+
+func dropCommentLines(s string) string {
+	lines := strings.Split(s, "\n")
+	kept := lines[:0]
+	for _, l := range lines {
+		if !strings.HasPrefix(strings.TrimSpace(l), "--") {
+			kept = append(kept, l)
+		}
+	}
+	return strings.Join(kept, "\n")
 }

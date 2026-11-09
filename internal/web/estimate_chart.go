@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 	"time"
 
+	"github.com/ben/ikite-go/internal/bestweek"
 	"github.com/ben/ikite-go/internal/i18n"
 	"github.com/ben/ikite-go/internal/models"
 )
@@ -129,6 +131,40 @@ func findStrongest(est []models.WindEstimate, now time.Time, lang string) *stron
 		Gust: fmt.Sprintf("%.0f", best.Gust),
 		Dir:  compass(best.Dir),
 	}
+}
+
+// upsideDay is a coming day whose afternoon range top reaches
+// bestweek.UpsideWind: the estimate may say 11 kt, but it could be a strong day.
+type upsideDay struct {
+	Day  string
+	High string // the day's highest afternoon range top, kt
+}
+
+// findUpside lists the coming days (from now to now+lookahead) that could be
+// strong, in date order.
+func findUpside(est []models.WindEstimate, now time.Time, lang string) []upsideDay {
+	nowKey := now.Format("2006-01-02 15")
+	endKey := now.Add(strongestLookahead).Format("2006-01-02 15")
+	top := map[string]float64{}
+	var days []string
+	for _, e := range est {
+		k := hourKey(e.Period)
+		if k < nowKey || k > endKey || !bestweek.IsUpside(e.Period.Hour(), e.High) {
+			continue
+		}
+		d := e.Period.Format("2006-01-02")
+		if _, ok := top[d]; !ok {
+			days = append(days, d)
+		}
+		top[d] = math.Max(top[d], e.High)
+	}
+	sort.Strings(days)
+	var out []upsideDay
+	for _, d := range days {
+		t, _ := time.Parse("2006-01-02", d)
+		out = append(out, upsideDay{Day: i18n.FormatForecastDay(t, lang), High: fmt.Sprintf("%.0f", top[d])})
+	}
+	return out
 }
 
 // mergeNowcast puts the hourly re-issue in place of the morning estimate for

@@ -21,6 +21,7 @@
     .best-table tr.dim td.best-spot, .best-table tr.dim td.best-info { color: var(--muted); font-weight: 400; }
     .best-table td.best-info { text-align: start; }
     .best-note { color: var(--muted); font-size: 0.85rem; }
+    .best-up { color: var(--accent-text); font-weight: 600; }
   </style>
 </head>
 <body>
@@ -34,9 +35,9 @@
       {{if .Kiteable}}
       <p class="best-verdict"><strong>{{.Best.Name}}</strong> <span dir="ltr">{{.Best.Window}}</span>,
         <span dir="ltr">{{T "best.verdict_wind" .Best.Mean .Best.Gust}}</span>{{if .Best.Dir}} <span dir="ltr">{{.Best.Dir}}</span>{{end}}
-        — {{T (printf "best.kite_%d" .Best.KiteBand)}}{{if .Best.Gusty}}, {{T "best.gusty"}}{{end}}</p>
+        — {{T (printf "best.kite_%d" .Best.KiteBand)}}{{if .Best.Gusty}}, {{T "best.gusty"}}{{end}}{{if .Best.Upside}} · <span dir="ltr">{{T "best.could_reach" .Best.Upside}}</span>{{end}}</p>
       {{else}}
-      <p class="best-verdict none">{{T "best.none" .Best.Name .Best.Peak}}</p>
+      <p class="best-verdict none">{{T "best.none" .Best.Name .Best.Peak}}{{if .Best.Upside}} <span dir="ltr">{{T "best.could_reach_cap" .Best.Upside}}</span>{{end}}</p>
       {{end}}
       <div class="best-scroll">
         <table class="best-table">
@@ -52,7 +53,7 @@
             <tr{{if not .Kiteable}} class="dim"{{end}}>
               <td class="best-spot">{{.Name}}</td>
               {{range .Cells}}{{if .Empty}}<td class="best-cell empty">·</td>{{else}}<td class="best-cell {{.CSS}}{{if .Kite}} kite{{end}}" title="{{T "best.cell_title" .Low .High}}"><b dir="ltr">{{.Wind}}–{{.Gust}}</b></td>{{end}}{{end}}
-              <td class="best-info">{{if .Kiteable}}<span dir="ltr">{{.Window}}</span>{{else}}—{{end}}</td>
+              <td class="best-info">{{if .Kiteable}}<span dir="ltr">{{.Window}}</span>{{else}}—{{end}}{{if .Upside}} <span class="best-up" dir="ltr" title="{{T "best.could_reach" .Upside}}">↑</span>{{end}}</td>
             </tr>
             {{end}}
           </tbody>
