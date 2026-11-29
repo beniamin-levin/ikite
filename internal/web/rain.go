@@ -81,7 +81,16 @@ func (s *Server) handleRain(w http.ResponseWriter, r *http.Request) {
 	if c, err := s.Store.LatestRainCast(); err != nil {
 		s.Log.Error("rain cast", "err", err)
 	} else {
-		data["Radar"] = rainRadarView(c, now, tz)
+		v := rainRadarView(c, now, tz)
+		v["Source"], v["Every"] = "RainViewer", 10
+		data["Radar"] = v
+	}
+	if c, err := s.Store.LatestIMSRainCast(); err != nil {
+		s.Log.Error("ims rain cast", "err", err)
+	} else {
+		v := rainRadarView(c, now, tz)
+		v["Source"], v["Every"] = "IMS", 5
+		data["IMS"] = v
 	}
 
 	from := now.Truncate(time.Hour)
@@ -101,7 +110,7 @@ func (s *Server) handleRain(w http.ResponseWriter, r *http.Request) {
 	if v, err := s.Store.GetSetting(squall.RainScaleKey); err == nil {
 		k, n := squall.RainScaleText(v)
 		if n > 0 {
-			data["Tune"] = fmt.Sprintf("Radar times are scaled ×%.2f, learned from %d reported rain start%s.", k, n, plural(n))
+			data["Tune"] = fmt.Sprintf("RainViewer times are scaled ×%.2f, learned from %d reported rain start%s.", k, n, plural(n))
 		}
 	}
 	if err := s.render(w, r, "rain.html", data); err != nil {

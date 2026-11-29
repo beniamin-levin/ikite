@@ -278,6 +278,10 @@ func (s *Service) imsRainStep(now time.Time) error {
 		}
 		newestConfirmed = confirms(lastAt, lastETA, at, rc.ETAMin)
 		lastAt, lastETA = at, rc.ETAMin
+		// For /rain. IMS times are not scaled: the learned scale is RainViewer's.
+		if err := s.Store.UpsertIMSRainCast(castRow(at, r.FetchedAt.In(s.TZ), rc, 1)); err != nil {
+			return err
+		}
 		newest = rc
 		prev, prevAt = g, at
 	}

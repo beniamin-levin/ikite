@@ -8,6 +8,8 @@
   <style>
     .rain-card { margin-bottom: 16px; }
     .rain-card h2 { margin: 0 0 8px; font-size: 1.1rem; }
+    .rain-src { margin: 14px 0 6px; font-size: 0.95rem; color: var(--muted); font-weight: 600; }
+    .rain-src:first-of-type { margin-top: 0; }
     .rain-head { font-size: 1.25rem; font-weight: 700; margin: 0 0 6px; }
     .rain-head.dry { color: var(--muted); font-weight: 600; font-size: 1.05rem; }
     .rain-facts { margin: 0 0 4px; }
@@ -42,21 +44,11 @@
 
     <section class="card rain-card">
       <h2>Radar, next 3 hours</h2>
-      {{with .Radar}}
-        {{if .Missing}}<p class="rain-head dry">No radar forecast yet.</p>
-        {{else if .Stale}}<p class="rain-head dry">The radar forecast is out of date (last frame {{.Frame}}).</p>
-        {{else if .Dry}}<p class="rain-head dry">No rain heading for Kiryat Haim / Kiryat Yam in the next 3 hours.{{if .Ended}} The last rain ended about {{.Ended}}.{{end}}</p>
-        {{else}}
-          <p class="rain-head">{{if .Raining}}Raining now{{else}}Rain from {{.Start}}{{end}}{{if .EndOpen}}, lasting past {{.End}}{{else}} to {{.End}}{{end}}</p>
-          <p class="rain-facts">{{if .In}}Starts in {{.In}}, lasts {{.Dur}}.{{else}}{{if .EndOpen}}No end in sight on the radar yet.{{else}}Lasts {{.Dur}} more.{{end}}{{end}}</p>
-          {{if .Strength}}<p class="rain-facts"><span class="rain-chip {{.CSS}}">{{.Strength}}</span> up to {{.Peak}} mm/h{{if .Total}}, about {{.Total}} mm in all{{end}}.</p>{{end}}
-          {{if .Where}}<p class="rain-facts">{{.Where}}.</p>{{end}}
-          <div class="rain-chart" role="img" aria-label="Forecast rain rate, 10-minute steps">
-            {{range .Bars}}<div class="bar" title="{{.Title}}"><i class="{{.CSS}}" style="height:{{.Pct}}%"></i>{{if .Label}}<span>{{.Label}}</span>{{end}}</div>{{end}}
-          </div>
-        {{end}}
-        {{if not .Missing}}<p class="rain-note">From the radar frame of {{.Frame}}; it updates every 10 minutes. Times are for the Kiryat Haim beach.</p>{{end}}
-      {{end}}
+      <h3 class="rain-src">IMS radar</h3>
+      {{with .IMS}}{{template "rain_radar" .}}{{end}}
+      <h3 class="rain-src">RainViewer</h3>
+      {{with .Radar}}{{template "rain_radar" .}}{{end}}
+      <p class="rain-note">IMS (Israel Meteorological Service) scans every 5 minutes and usually shows rain about 10 minutes sooner than RainViewer, whose frames run about 10 minutes behind their time. Rain alerts use both radars: whichever sees the rain coming first.</p>
       {{if .Tune}}<p class="rain-note">{{.Tune}}</p>{{end}}
     </section>
 
@@ -96,3 +88,19 @@
   </main>
 </body>
 </html>
+{{define "rain_radar"}}
+        {{if .Missing}}<p class="rain-head dry">No {{.Source}} forecast yet.</p>
+        {{else if .Stale}}<p class="rain-head dry">The {{.Source}} forecast is out of date (last frame {{.Frame}}).</p>
+        {{else if .Dry}}<p class="rain-head dry">No rain heading for Kiryat Haim / Kiryat Yam in the next 3 hours.{{if .Ended}} The last rain ended about {{.Ended}}.{{end}}</p>
+        {{else}}
+          <p class="rain-head">{{if .Raining}}Raining now{{else}}Rain from {{.Start}}{{end}}{{if .EndOpen}}, lasting past {{.End}}{{else}} to {{.End}}{{end}}</p>
+          <p class="rain-facts">{{if .In}}Starts in {{.In}}, lasts {{.Dur}}.{{else}}{{if .EndOpen}}No end in sight on the radar yet.{{else}}Lasts {{.Dur}} more.{{end}}{{end}}</p>
+          {{if .Strength}}<p class="rain-facts"><span class="rain-chip {{.CSS}}">{{.Strength}}</span> up to {{.Peak}} mm/h{{if .Total}}, about {{.Total}} mm in all{{end}}.</p>{{end}}
+          {{if .Where}}<p class="rain-facts">{{.Where}}.</p>{{end}}
+          <div class="rain-chart" role="img" aria-label="Forecast rain rate, 10-minute steps">
+            {{range .Bars}}<div class="bar" title="{{.Title}}"><i class="{{.CSS}}" style="height:{{.Pct}}%"></i>{{if .Label}}<span>{{.Label}}</span>{{end}}</div>{{end}}
+          </div>
+        {{end}}
+        {{if not .Missing}}<p class="rain-note">From the {{.Source}} frame of {{.Frame}}; it updates every {{.Every}} minutes. Times are for the Kiryat Haim beach.</p>{{end}}
+{{end}}
+

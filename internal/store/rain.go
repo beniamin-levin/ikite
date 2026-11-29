@@ -20,8 +20,13 @@ type RainCast struct {
 	Curve              string
 }
 
-func (s *Store) UpsertRainCast(c RainCast) error {
-	_, err := s.DB.Exec(`REPLACE INTO rain_cast (frame_at, fetched_at, start_min, end_min, end_open, peak_dbz, peak_mmh, mean_mmh,
+func (s *Store) UpsertRainCast(c RainCast) error { return s.upsertRainCast("rain_cast", c) }
+
+// UpsertIMSRainCast stores an IMS radar frame's forecast (rain_cast_ims).
+func (s *Store) UpsertIMSRainCast(c RainCast) error { return s.upsertRainCast("rain_cast_ims", c) }
+
+func (s *Store) upsertRainCast(table string, c RainCast) error {
+	_, err := s.DB.Exec(`REPLACE INTO `+table+` (frame_at, fetched_at, start_min, end_min, end_open, peak_dbz, peak_mmh, mean_mmh,
 		total_mm, speed_kmh, heading_deg, dist_km, bearing_deg, scale, curve) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		c.FrameAt, c.FetchedAt, c.StartMin, c.EndMin, c.EndOpen, c.PeakDBZ, c.PeakMMH, c.MeanMMH,
 		c.TotalMM, c.SpeedKmh, c.HeadingDeg, c.DistKm, c.BearingDeg, c.Scale, nullStr(c.Curve))
@@ -51,8 +56,13 @@ func scanRainCast(sc interface{ Scan(...any) error }) (RainCast, error) {
 }
 
 // LatestRainCast returns the newest frame's forecast, nil when there is none.
-func (s *Store) LatestRainCast() (*RainCast, error) {
-	row := s.DB.QueryRow(`SELECT ` + rainCastCols + ` FROM rain_cast ORDER BY frame_at DESC LIMIT 1`)
+func (s *Store) LatestRainCast() (*RainCast, error) { return s.latestRainCast("rain_cast") }
+
+// LatestIMSRainCast returns the newest IMS frame's forecast, nil when there is none.
+func (s *Store) LatestIMSRainCast() (*RainCast, error) { return s.latestRainCast("rain_cast_ims") }
+
+func (s *Store) latestRainCast(table string) (*RainCast, error) {
+	row := s.DB.QueryRow(`SELECT ` + rainCastCols + ` FROM ` + table + ` ORDER BY frame_at DESC LIMIT 1`)
 	c, err := scanRainCast(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
