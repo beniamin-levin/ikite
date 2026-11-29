@@ -315,7 +315,7 @@ func (s *Service) lastRainCast(key string) (time.Time, float64) {
 	return at, eta
 }
 
-// rainAlert warns once per rain spell, 07:00–21:00, when rain is due within
+// rainAlert warns once per rain spell, 06:00–21:00, when rain is due within
 // the trigger, also when a squall alert has just gone out (Ben, 6 Nov 2026).
 func (s *Service) rainAlert(now, frameAt time.Time, c RainCast, r RainRule, confirmed bool) error {
 	if !rainHour(now) {

@@ -234,7 +234,7 @@ func spellReport(alerts []SimAlert, gauge []GaugeRain) {
 func printExtras(rv, ims []rainFrame, gauge []GaugeRain) {
 	def, ir := DefaultRainRule(), IMSRainRule()
 	defer func() { simFromHour = rainFromHour }()
-	for _, h := range []int{rainFromHour, 6} {
+	for _, h := range []int{6, 7} { // the live start and the one before
 		simFromHour = h
 		live := mergeAll(simulateRain(rv, def), simulateRain(ims, ir))
 		sc := scoreRain(live, gauge, ir)

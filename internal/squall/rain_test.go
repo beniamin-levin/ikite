@@ -122,7 +122,7 @@ func TestSimulateRainWarnsOncePerSpell(t *testing.T) {
 }
 
 func TestRainAlertHours(t *testing.T) {
-	for h, want := range map[int]bool{6: false, 7: true, 18: true, 20: true, 21: false} {
+	for h, want := range map[int]bool{5: false, 6: true, 7: true, 18: true, 20: true, 21: false} {
 		if got := rainHour(at(h, 30, 0)); got != want {
 			t.Errorf("rainHour(%02d:30) = %v, want %v", h, got, want)
 		}

@@ -64,8 +64,10 @@ func IMSRainRule() RainRule {
 }
 
 const (
-	// Rain alerts are sent 07:00–21:00 (Ben, 6 Nov 2026).
-	rainFromHour, rainToHour = 7, 21
+	// Rain alerts are sent 06:00–21:00 (Ben, 6 Nov 2026; from 06:00 since 29 Nov:
+	// in the backtest it warned the 18 Oct dawn rain 47 min ahead, for one
+	// more false alarm).
+	rainFromHour, rainToHour = 6, 21
 	rainStepMin              = 2
 	rainMaxMin               = 90
 	// rainMotionDBZ: when the squall motion (25 dBZ and up) cannot be
