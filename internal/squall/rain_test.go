@@ -149,6 +149,27 @@ func TestRainAlertNeedsConfirmation(t *testing.T) {
 	}
 }
 
+// 29 Nov 2026: the 14:20 frame forecast 35 dBZ rain in 16 min; the frame
+// before had none in reach, so it could not be confirmed, and heavy rain hit
+// at 14:30 with no alert.
+func TestRainAlertNearHeavyRainNeedsNoConfirmation(t *testing.T) {
+	r := DefaultRainRule()
+	heavy := RainCast{ETAMin: 16, MaxDBZ: 20, HasSpell: true, Spell: Spell{StartMin: 16, EndMin: 28, PeakDBZ: 35}}
+	if eta, ok := RainAlert(heavy, at(14, 20, 0), at(14, 20, 42), r, false); !ok || eta > 16 {
+		t.Fatalf("near heavy rain unconfirmed: eta %.1f ok %v, want an alert", eta, ok)
+	}
+	light := heavy
+	light.Spell.PeakDBZ = 25
+	if _, ok := RainAlert(light, at(14, 20, 0), at(14, 20, 42), r, false); ok {
+		t.Error("alerted on near light rain without confirmation")
+	}
+	far := heavy
+	far.ETAMin, far.Spell.StartMin = 40, 40
+	if _, ok := RainAlert(far, at(14, 20, 0), at(14, 20, 42), r, false); ok {
+		t.Error("alerted on heavy rain 40 min out without confirmation")
+	}
+}
+
 func TestFrontPathUsesStormMotion(t *testing.T) {
 	st, bg := Upwind[1], Upwind[0]
 	gust := &Confirmation{Loc: "st", Name: "Shavei Tzion", Wind: 17, Gust: 28, Dir: 276}

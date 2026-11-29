@@ -31,13 +31,25 @@ type RainRule struct {
 	// measured motion jumps on single frames (a 60 km/h "southward" drift
 	// for one frame), which alone caused most false alarms in the replay.
 	Confirm bool
+	// NearMin, NearDBZ: rain this close (minutes) and this strong (peak
+	// dBZ of the coming spell) is sent without confirmation. On 29 Nov 2026
+	// the 14:20 frame forecast 35 dBZ rain for ~14:34; the 14:10 frame had
+	// none in reach and the 14:30 frame shifted the time by 20 min (the
+	// motion fell from 52 to 24 km/h), so nothing was sent and the heavy rain
+	// hit at 14:30 unannounced. 0 turns it off.
+	NearMin float64
+	NearDBZ int
 }
 
 // DefaultRainRule is the live rule. Replayed over 6 Oct – 6 Nov 2026 against
 // the Refineries gauge it warned 7 of 10 rain spells (median 39 min ahead)
 // with 2 false alarms; without Confirm the same rule sent ~25 false alarms.
+// The near-rain bypass (29 Nov 2026), replayed over 7 Oct – 29 Nov at
+// 07–21 h, added two alerts in eight weeks, one of them false (3 → 4), and
+// sends the 29 Nov 14:20 alert that the confirmation held back; without
+// Confirm at all there were 24 false alarms.
 func DefaultRainRule() RainRule {
-	return RainRule{DBZ: 15, RadiusKm: 3, MinFrac: 0.3, TriggerMin: 60, Confirm: true}
+	return RainRule{DBZ: 15, RadiusKm: 3, MinFrac: 0.3, TriggerMin: 60, Confirm: true, NearMin: 20, NearDBZ: 30}
 }
 
 const (
@@ -300,11 +312,29 @@ func confirms(prevAt time.Time, prevETA float64, at time.Time, eta float64) bool
 // within the trigger. eta is measured from now. confirmed: the frame before
 // forecast the same (see confirms).
 func RainAlert(c RainCast, frameAt, now time.Time, r RainRule, confirmed bool) (float64, bool) {
-	if c.ETAMin <= 0 || (r.Confirm && !confirmed) {
+	if c.ETAMin <= 0 {
 		return 0, false
 	}
 	eta := c.ETAMin - now.Sub(frameAt).Minutes()
+	if r.Confirm && !confirmed && !r.near(c, eta) {
+		return 0, false
+	}
 	return eta, eta <= r.TriggerMin && eta >= 0
+}
+
+// near reports whether the rain is close and strong enough to send without
+// waiting for the next frame to confirm it.
+func (r RainRule) near(c RainCast, eta float64) bool {
+	return r.NearMin > 0 && eta <= r.NearMin && c.PeakDBZ() >= r.NearDBZ
+}
+
+// PeakDBZ is the heaviest rain the forecast brings: the coming spell's peak,
+// or the rain at arrival when no spell was read.
+func (c RainCast) PeakDBZ() int {
+	if c.HasSpell && c.Spell.PeakDBZ > c.MaxDBZ {
+		return c.Spell.PeakDBZ
+	}
+	return c.MaxDBZ
 }
 
 func rainHour(t time.Time) bool { return t.Hour() >= rainFromHour && t.Hour() < rainToHour }
@@ -402,8 +432,8 @@ type RainScore struct {
 }
 
 func (s RainScore) String() string {
-	return fmt.Sprintf("dbz %d r %.0f km frac %.2f trig %.0f confirm %v: %d/%d spells warned ≥10 min ahead (median %.0f min), %d late, %d alerts, %d false",
-		s.Rule.DBZ, s.Rule.RadiusKm, s.Rule.MinFrac, s.Rule.TriggerMin, s.Rule.Confirm, s.Warned, s.Onsets, median(s.Leads), s.Late, s.Alerts, s.FalseAlarms)
+	return fmt.Sprintf("dbz %d r %.0f km frac %.2f trig %.0f confirm %v near %.0f/%d: %d/%d spells warned ≥10 min ahead (median %.0f min), %d late, %d alerts, %d false",
+		s.Rule.DBZ, s.Rule.RadiusKm, s.Rule.MinFrac, s.Rule.TriggerMin, s.Rule.Confirm, s.Rule.NearMin, s.Rule.NearDBZ, s.Warned, s.Onsets, median(s.Leads), s.Late, s.Alerts, s.FalseAlarms)
 }
 
 // rainOnsets are the starts of gauge rain spells: the first wet interval after
@@ -433,6 +463,7 @@ func simulateRain(frames []rainFrame, r RainRule) []SimAlert {
 		var c RainCast
 		if cv, ok := f.curves[key]; ok {
 			c.ETAMin, c.MaxDBZ = cv.eta(r.MinFrac)
+			c.Spell, c.HasSpell = cv.spell(r.MinFrac)
 		} else {
 			c.ETAMin = -1
 		}
@@ -447,6 +478,9 @@ func simulateRain(frames []rainFrame, r RainRule) []SimAlert {
 		}
 		if n := len(out); n > 0 && f.AvailAt.Sub(out[n-1].At) < rainQuiet {
 			continue
+		}
+		if !rainHour(f.AvailAt) {
+			continue // the live bot is quiet at night
 		}
 		if eta, ok := RainAlert(c, f.FrameAt, f.AvailAt, r, confirmed); ok {
 			out = append(out, SimAlert{At: f.AvailAt, FrameAt: f.FrameAt, ETAMin: eta})
@@ -473,6 +507,9 @@ func scoreRain(alerts []SimAlert, gauge []GaugeRain, r RainRule) RainScore {
 		}
 	}
 	for _, o := range rainOnsets(gauge) {
+		if !rainHour(o) {
+			continue // no alert is sent for night rain
+		}
 		sc.Onsets++
 		for _, a := range alerts {
 			if lead := o.Sub(a.At).Minutes(); lead >= -10 && lead <= 120 {
@@ -496,8 +533,9 @@ func rainCandidates() []RainRule {
 		for _, rad := range []float64{2, 3, 5} {
 			for _, f := range []float64{0.05, 0.15, 0.3, 0.5} {
 				for _, t := range []float64{30, 45, 60} {
-					for _, c := range []bool{false, true} {
-						out = append(out, RainRule{DBZ: d, RadiusKm: rad, MinFrac: f, TriggerMin: t, Confirm: c})
+					out = append(out, RainRule{DBZ: d, RadiusKm: rad, MinFrac: f, TriggerMin: t})
+					for _, n := range [][2]float64{{0, 0}, {20, 30}, {20, 35}, {30, 30}, {30, 35}} {
+						out = append(out, RainRule{DBZ: d, RadiusKm: rad, MinFrac: f, TriggerMin: t, Confirm: true, NearMin: n[0], NearDBZ: int(n[1])})
 					}
 				}
 			}

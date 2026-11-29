@@ -1256,6 +1256,12 @@ func (s *Service) RainBacktest(now time.Time) error {
 		}
 		fmt.Printf("#%d %s\n", i+1, sc)
 	}
+	// The live rule's shape with each confirmation choice.
+	for _, sc := range scores {
+		if r := sc.Rule; r.DBZ == def.DBZ && r.RadiusKm == def.RadiusKm && r.MinFrac == def.MinFrac && r.TriggerMin == def.TriggerMin {
+			fmt.Println("variant: " + sc.String())
+		}
+	}
 	return nil
 }
 
