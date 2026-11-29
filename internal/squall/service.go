@@ -229,8 +229,8 @@ func (s *Service) setWet(at time.Time) error {
 // run. IMS scans every 5 minutes and its frames are not behind their time
 // stamps the way RainViewer's are (rainViewerLagMin), so it often sees the
 // rain coming first: replayed over 7 Oct – 29 Nov 2026 with Ben's reported
-// starts counted as rain, RainViewer alone warned 4 of 14 daytime spells,
-// RainViewer and IMS together 6 of 14, with no more false alarms.
+// starts counted as rain, RainViewer alone warned 4 of 10 daytime spells,
+// RainViewer and IMS together 6 of 10, with no more false alarms.
 func (s *Service) imsRainStep(now time.Time) error {
 	if s.ArchiveDir == "" {
 		return nil
@@ -1312,7 +1312,7 @@ func (s *Service) RainBacktest(now time.Time, source string, extra []time.Time) 
 			extra = append(extra, r.At)
 		}
 	}
-	gauge = withReports(gauge, extra)
+	raw := gauge
 	geo := s.geo()
 	frames := make([]rainFrame, 0, len(rows))
 	var prev *Grid
@@ -1336,8 +1336,21 @@ func (s *Service) RainBacktest(now time.Time, source string, extra []time.Time) 
 			f.Motion = mo
 		}
 		f.MaxDBZ = r.MaxDBZ
+		f.setNear(g, geo)
 		prev, prevAt = g, r.FrameAt
 		frames = append(frames, f)
+	}
+	// Gauge tips with no radar rain near the spot are not rain; reported
+	// starts are added after, so they are never dropped.
+	clean := func(radars ...[]rainFrame) []GaugeRain {
+		g, dropped := cleanGauge(raw, radars...)
+		for _, sp := range dropped {
+			fmt.Printf("scoring: not rain: %s, %.1f mm at the gauge, no radar rain within 10 km\n", sp.Start.Format("Mon 2 Jan 15:04"), sp.MM)
+		}
+		return withReports(g, extra)
+	}
+	if source != "ims" && source != "both" {
+		gauge = clean(frames)
 	}
 	s.Log.Info("rain backtest", "frames", len(frames), "gauge_rows", len(gauge), "spells", len(rainOnsets(gauge)),
 		"took_s", round1(time.Since(start).Seconds()))
@@ -1353,6 +1366,7 @@ func (s *Service) RainBacktest(now time.Time, source string, extra []time.Time) 
 			return err
 		}
 		s.Log.Info("rain backtest: IMS frames", "frames", len(frames), "took_s", round1(time.Since(start).Seconds()))
+		gauge = clean(rv, frames)
 		if source == "both" {
 			return s.printBoth(rv, frames, gauge)
 		}
@@ -1447,8 +1461,9 @@ func (s *Service) printBoth(rv, ims []rainFrame, gauge []GaugeRain) error {
 		}
 	}
 	both := mergeRainAlerts(rvAlerts, simulateRain(ims, ir))
+	defer printExtras(rv, ims, gauge)
 	for _, o := range rainOnsets(gauge) {
-		if !rainHour(o) {
+		if !simHour(o) {
 			continue
 		}
 		warned := "no alert"
@@ -1482,6 +1497,7 @@ func (s *Service) imsRainFrames(from, to time.Time, geo Geometry) ([]rainFrame, 
 		g := s.loadIMSGrid(r.PNGFile)
 		if g != nil {
 			f.MaxDBZ = g.MaxDBZ()
+			f.setNear(g, geo)
 		}
 		if g != nil && f.MaxDBZ >= rainMotionDBZ {
 			var mo Motion

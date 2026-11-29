@@ -54,8 +54,9 @@ func DefaultRainRule() RainRule {
 
 // IMSRainRule is the rule run on the IMS radar frames (imsRainStep). Chosen
 // by replaying 7 Oct – 29 Nov 2026 alongside the RainViewer rule, with the
-// rain starts Ben reported counted as rain: together they warned 6 of 14
-// daytime spells (RainViewer alone 4) with 2 false alarms either way. It
+// rain starts Ben reported counted as rain: together they warned 6 of 10
+// daytime spells (RainViewer alone 4) with 2 false alarms either way (lone
+// 0.1 mm gauge tips with dry radar not counted, see cleanGauge). It
 // would have sent the 29 Nov rain at 13:52, 38 min ahead. The near-rain
 // bypass added a false alarm here and no warning, so it is off.
 func IMSRainRule() RainRule {
@@ -433,7 +434,8 @@ type rainFrame struct {
 	FrameAt, AvailAt time.Time
 	curves           map[[2]float64]rainCurve // {dbz, radius}
 	Motion           Motion
-	MaxDBZ           int // whole scan range
+	MaxDBZ           int              // whole scan range
+	Near             [len(nearKm)]int // heaviest rain within each nearKm
 }
 
 // RainScore is how a rule did against the gauge.
@@ -493,7 +495,7 @@ func simulateRain(frames []rainFrame, r RainRule) []SimAlert {
 		if n := len(out); n > 0 && f.AvailAt.Sub(out[n-1].At) < rainQuiet {
 			continue
 		}
-		if !rainHour(f.AvailAt) {
+		if !simHour(f.AvailAt) {
 			continue // the live bot is quiet at night
 		}
 		if eta, ok := RainAlert(c, f.FrameAt, f.AvailAt, r, confirmed); ok {
@@ -521,7 +523,7 @@ func scoreRain(alerts []SimAlert, gauge []GaugeRain, r RainRule) RainScore {
 		}
 	}
 	for _, o := range rainOnsets(gauge) {
-		if !rainHour(o) {
+		if !simHour(o) {
 			continue // no alert is sent for night rain
 		}
 		sc.Onsets++

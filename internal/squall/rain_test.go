@@ -418,3 +418,43 @@ func TestDecodeIMSPlacesRain(t *testing.T) {
 		t.Errorf("IMS centre at %.3f°N %.3f°E, want the Bet Dagan radar (32.0°N 34.82°E)", lat, lon)
 	}
 }
+
+func TestCleanGaugeDropsLoneTipWithDryRadar(t *testing.T) {
+	at := func(h, m int) time.Time { return time.Date(2026, 11, 8, h, m, 0, 0, time.UTC) }
+	gauge := []GaugeRain{
+		{At: at(10, 0), MM: 0.1}, // radar wet nearby: kept
+		{At: at(16, 0), MM: 0.1}, // radar dry: dropped
+	}
+	wet := rainFrame{FrameAt: at(9, 30)}
+	wet.Near[nearIdx(10)] = 35
+	dry := rainFrame{FrameAt: at(15, 30)}
+	kept, dropped := cleanGauge(gauge, []rainFrame{wet, dry})
+	if len(kept) != 1 || !kept[0].At.Equal(at(10, 0)) || len(dropped) != 1 {
+		t.Fatalf("kept %v dropped %v", kept, dropped)
+	}
+	// More than one tip is rain whatever the radar says.
+	gauge = []GaugeRain{{At: at(16, 0), MM: 0.1}, {At: at(16, 10), MM: 0.1}}
+	if kept, _ := cleanGauge(gauge, []rainFrame{dry}); len(kept) != 2 {
+		t.Fatalf("two tips dropped: %v", kept)
+	}
+}
+
+func TestSimulatePopNeedsNewRain(t *testing.T) {
+	at := func(h, m int) time.Time { return time.Date(2026, 11, 8, h, m, 0, 0, time.UTC) }
+	i := nearIdx(10)
+	mk := func(h, m, dbz int) rainFrame {
+		f := rainFrame{FrameAt: at(h, m), AvailAt: at(h, m).Add(9 * time.Minute)}
+		f.Near[i] = dbz
+		return f
+	}
+	p := PopRule{DBZ: 30, RadiusKm: 10, BackMin: 20}
+	got := simulatePop([]rainFrame{mk(9, 0, 0), mk(9, 5, 15), mk(9, 10, 31), mk(9, 15, 40)}, IMSRainRule(), p)
+	if len(got) != 1 || !got[0].FrameAt.Equal(at(9, 10)) {
+		t.Fatalf("got %v", got)
+	}
+	// Rain already there 20 min before: not new.
+	got = simulatePop([]rainFrame{mk(9, 0, 35), mk(9, 5, 35), mk(9, 10, 35)}, IMSRainRule(), p)
+	if len(got) != 0 {
+		t.Fatalf("old rain alerted: %v", got)
+	}
+}
