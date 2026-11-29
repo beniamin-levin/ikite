@@ -52,6 +52,16 @@ func DefaultRainRule() RainRule {
 	return RainRule{DBZ: 15, RadiusKm: 3, MinFrac: 0.3, TriggerMin: 60, Confirm: true, NearMin: 20, NearDBZ: 30}
 }
 
+// IMSRainRule is the rule run on the IMS radar frames (imsRainStep). Chosen
+// by replaying 7 Oct – 29 Nov 2026 alongside the RainViewer rule, with the
+// rain starts Ben reported counted as rain: together they warned 6 of 14
+// daytime spells (RainViewer alone 4) with 2 false alarms either way. It
+// would have sent the 29 Nov rain at 13:52, 38 min ahead. The near-rain
+// bypass added a false alarm here and no warning, so it is off.
+func IMSRainRule() RainRule {
+	return RainRule{DBZ: 15, RadiusKm: 5, MinFrac: 0.3, TriggerMin: 45, Confirm: true}
+}
+
 const (
 	// Rain alerts are sent 07:00–21:00 (Ben, 6 Nov 2026).
 	rainFromHour, rainToHour = 7, 21
@@ -70,6 +80,10 @@ const (
 	rainWetKey = "squall_rain_wet_at"
 	// rainLastKey holds the newest frame's forecast ("2006-01-02 15:04:05 eta").
 	rainLastKey = "squall_rain_last"
+	// imsRainLastKey is the same for the IMS radar; imsRainDoneKey the newest
+	// IMS frame read.
+	imsRainLastKey = "squall_rain_ims_last"
+	imsRainDoneKey = "squall_rain_ims_done"
 )
 
 // RainCast is the forecast from one frame.

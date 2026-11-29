@@ -1,6 +1,10 @@
 package squall
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
 	"math"
 	"strings"
 	"testing"
@@ -353,5 +357,64 @@ func TestRainStatus(t *testing.T) {
 	}
 	if got := RainStatus(&store.RainCast{FrameAt: at(13, 0, 0)}, now, tz); !strings.Contains(got, "old") {
 		t.Error(got)
+	}
+}
+
+func TestIMSRate(t *testing.T) {
+	for _, c := range []struct {
+		col  color.NRGBA
+		want float64
+	}{
+		{color.NRGBA{0x01, 0x65, 0xef, 255}, 0.1},
+		{color.NRGBA{0x00, 0xb0, 0x2c, 255}, 2},
+		{color.NRGBA{0xfe, 0xfd, 0x19, 255}, 13},
+		{color.NRGBA{0xe1, 0x0a, 0x12, 255}, 50},
+		{color.NRGBA{0, 0, 0, 0}, 0},
+	} {
+		if got := IMSRate(c.col); math.Abs(got-c.want) > c.want*0.05+1e-9 {
+			t.Errorf("IMSRate(%v) = %.2f, want %.2f", c.col, got, c.want)
+		}
+	}
+	// A blend halfway between 13 and 18 mm/h reads between them.
+	if got := IMSRate(color.NRGBA{0xfe, 0xe6, 0x0c, 255}); got < 13 || got > 18 {
+		t.Errorf("blend read as %.1f mm/h", got)
+	}
+	for _, mmh := range []float64{0.3, 2.7, 11.5, 49} {
+		if d := RateDBZ(mmh); math.Abs(RainRate(d)-mmh) > mmh*0.2 {
+			t.Errorf("RateDBZ(%.1f) = %d, back %.1f", mmh, d, RainRate(d))
+		}
+	}
+}
+
+func TestDecodeIMSPlacesRain(t *testing.T) {
+	// One heavy pixel block at the IMS image centre (the Bet Dagan radar)
+	// lands on the tile near 34.82°E 32.04°N.
+	pal := color.Palette{color.NRGBA{}, color.NRGBA{0xe1, 0x0a, 0x12, 255}}
+	im := image.NewPaletted(image.Rect(0, 0, 940, 940), pal)
+	for y := 468; y < 472; y++ {
+		for x := 468; x < 472; x++ {
+			im.SetColorIndex(x, y, 1)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, im); err != nil {
+		t.Fatal(err)
+	}
+	g, err := DecodeIMS(buf.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, ty := imsSX*470+imsOX, imsSY*470+imsOY
+	if d := g.At(int(tx), int(ty)); d < 45 {
+		t.Fatalf("centre pixel (%.0f, %.0f) = %d dBZ, want ~50", tx, ty, d)
+	}
+	if g.MaxDBZ() != g.At(int(tx), int(ty)) {
+		t.Error("rain away from the centre")
+	}
+	world := float64(tileSize) * math.Exp2(tileZoom)
+	lon := (float64(tileX*tileSize)+tx)/world*360 - 180
+	lat := math.Atan(math.Sinh(math.Pi*(1-2*(float64(tileY*tileSize)+ty)/world))) * 180 / math.Pi
+	if math.Abs(lon-34.82) > 0.05 || math.Abs(lat-32.0) > 0.08 {
+		t.Errorf("IMS centre at %.3f°N %.3f°E, want the Bet Dagan radar (32.0°N 34.82°E)", lat, lon)
 	}
 }

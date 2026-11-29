@@ -101,9 +101,12 @@ func (s *Service) Run(now time.Time) error {
 		s.Log.Warn("squall ims warnings", "err", err) // a missed IMS fetch is retried next minute
 	}
 	if n, err := s.archiveIMSRadar(now); err != nil {
-		s.Log.Warn("squall ims radar archive", "err", err) // archive only; never fails the run
+		s.Log.Warn("squall ims radar archive", "err", err) // a missed IMS fetch is retried in a few minutes
 	} else if n > 0 {
 		s.Log.Info("squall ims radar archived", "frames", n)
+	}
+	if err := s.imsRainStep(now); err != nil {
+		s.Log.Warn("squall ims rain", "err", err) // RainViewer still covers the rain alerts
 	}
 	if err := s.stationStep(now); err != nil {
 		s.Log.Error("squall stations", "err", err)
@@ -152,7 +155,7 @@ func (s *Service) radarStep(now time.Time, p Params) error {
 	var newestScan Scan
 	var newestRain RainCast
 	var newestConfirmed bool
-	lastAt, lastETA := s.lastRainCast()
+	lastAt, lastETA := s.lastRainCast(rainLastKey)
 	scale := s.rainScale()
 	for _, f := range frames {
 		at := f.Time.In(s.TZ)
@@ -178,7 +181,7 @@ func (s *Service) radarStep(now time.Time, p Params) error {
 		}
 		rc := RainNowcast(g, rainMotion(mo, prev, g, geo, at.Sub(prevAt).Minutes()), rule, geo)
 		if rc.Raining() {
-			if err := s.Store.SetSetting(rainWetKey, at.Format(time.DateTime)); err != nil {
+			if err := s.setWet(at); err != nil {
 				return err
 			}
 		}
@@ -213,9 +216,91 @@ func (s *Service) radarStep(now time.Time, p Params) error {
 	return s.rainAlert(now, newest.FrameAt, newestRain.Scaled(scale), rule, newestConfirmed)
 }
 
-// lastRainCast reads the previous frame's rain forecast.
-func (s *Service) lastRainCast() (time.Time, float64) {
-	v, err := s.Store.GetSetting(rainLastKey)
+// setWet records that a radar showed rain over the spot at `at`; the newest
+// time from either radar wins.
+func (s *Service) setWet(at time.Time) error {
+	if wet, _ := s.Store.GetSetting(rainWetKey); wet >= at.Format(time.DateTime) {
+		return nil
+	}
+	return s.Store.SetSetting(rainWetKey, at.Format(time.DateTime))
+}
+
+// imsRainStep runs the rain rule on the IMS frames archived since the last
+// run. IMS scans every 5 minutes and its frames are not behind their time
+// stamps the way RainViewer's are (rainViewerLagMin), so it often sees the
+// rain coming first: replayed over 7 Oct – 29 Nov 2026 with Ben's reported
+// starts counted as rain, RainViewer alone warned 4 of 14 daytime spells,
+// RainViewer and IMS together 6 of 14, with no more false alarms.
+func (s *Service) imsRainStep(now time.Time) error {
+	if s.ArchiveDir == "" {
+		return nil
+	}
+	var done time.Time
+	if v, _ := s.Store.GetSetting(imsRainDoneKey); v != "" {
+		done, _ = time.ParseInLocation(time.DateTime, v, s.TZ)
+	}
+	from := now.Add(-40 * time.Minute)
+	if done.After(from) {
+		from = done.Add(-20 * time.Minute) // the frame before, for the motion
+	}
+	rows, err := s.Store.ListIMSRadarFrames(from, now.Add(time.Hour))
+	if err != nil {
+		return err
+	}
+	geo := s.geo()
+	rule := IMSRainRule()
+	lastAt, lastETA := s.lastRainCast(imsRainLastKey)
+	var prev *Grid
+	var prevAt, newestAt time.Time
+	var newest RainCast
+	var newestConfirmed bool
+	for _, r := range rows {
+		at := r.FrameAt.In(s.TZ)
+		g := s.loadIMSGrid(r.PNGFile)
+		if !at.After(done) {
+			prev, prevAt = g, at
+			continue
+		}
+		newestAt = at
+		if g == nil {
+			prev = nil
+			continue
+		}
+		var mo Motion
+		if dt := at.Sub(prevAt).Minutes(); prev != nil && dt > 0 && dt <= 20 {
+			mo = MeasureMotion(prev, g, geo, dt)
+		}
+		rc := RainNowcast(g, rainMotion(mo, prev, g, geo, at.Sub(prevAt).Minutes()), rule, geo)
+		if rc.Raining() {
+			if err := s.setWet(at); err != nil {
+				return err
+			}
+		}
+		newestConfirmed = confirms(lastAt, lastETA, at, rc.ETAMin)
+		lastAt, lastETA = at, rc.ETAMin
+		newest = rc
+		prev, prevAt = g, at
+	}
+	if newestAt.IsZero() {
+		return nil
+	}
+	if err := s.Store.SetSetting(imsRainLastKey, fmt.Sprintf("%s %g", lastAt.Format(time.DateTime), lastETA)); err != nil {
+		return err
+	}
+	if err := s.Store.SetSetting(imsRainDoneKey, newestAt.Format(time.DateTime)); err != nil {
+		return err
+	}
+	s.Log.Info("squall ims rain", "frame", newestAt.Format("15:04"), "rain_eta", newest.ETAMin, "confirmed", newestConfirmed)
+	// Only a fresh frame may alert (the first run reads 40 minutes of history).
+	if now.Sub(newestAt) > 25*time.Minute {
+		return nil
+	}
+	return s.rainAlert(now, newestAt, newest, rule, newestConfirmed)
+}
+
+// lastRainCast reads the previous frame's rain forecast stored under key.
+func (s *Service) lastRainCast(key string) (time.Time, float64) {
+	v, err := s.Store.GetSetting(key)
 	if err != nil || len(v) < len(time.DateTime)+2 {
 		return time.Time{}, -1
 	}
@@ -1195,7 +1280,13 @@ func (s *Service) DryTune(now time.Time) error {
 
 // RainBacktest replays the radar archive with every candidate rain rule and
 // scores each against the rain gauge. It saves and sends nothing.
-func (s *Service) RainBacktest(now time.Time) error {
+//
+// source picks the radar: "rv" (RainViewer as the live alerts read it),
+// "rv-lag" (RainViewer read rainViewerLagMin earlier) or "ims" (the IMS frames).
+// "both" replays the live set-up: RainViewer with the live rule and IMS with
+// each candidate, one alert per spell from whichever comes first. extra are
+// rain starts Ben reported that are not in rain_report yet.
+func (s *Service) RainBacktest(now time.Time, source string, extra []time.Time) error {
 	now = now.In(s.TZ)
 	from := now.AddDate(0, 0, -tuneDays)
 	start := time.Now()
@@ -1210,6 +1301,18 @@ func (s *Service) RainBacktest(now time.Time) error {
 	if err != nil {
 		return err
 	}
+	// Convective rain can miss the gauge (29 Nov 2026: heavy rain at the spot,
+	// 0 mm at Refineries and Afeq), so the starts Ben reported count as rain too.
+	reports, err := s.Store.ListRainReports(from, now)
+	if err != nil {
+		return err
+	}
+	for _, r := range reports {
+		if r.Kind == "start" {
+			extra = append(extra, r.At)
+		}
+	}
+	gauge = withReports(gauge, extra)
 	geo := s.geo()
 	frames := make([]rainFrame, 0, len(rows))
 	var prev *Grid
@@ -1236,13 +1339,38 @@ func (s *Service) RainBacktest(now time.Time) error {
 		prev, prevAt = g, r.FrameAt
 		frames = append(frames, f)
 	}
+	s.Log.Info("rain backtest", "frames", len(frames), "gauge_rows", len(gauge), "spells", len(rainOnsets(gauge)),
+		"took_s", round1(time.Since(start).Seconds()))
+	switch source {
+	case "rv-lag":
+		// Read each frame as the rain rainViewerLagMin before its time stamp.
+		for i := range frames {
+			frames[i].FrameAt = frames[i].FrameAt.Add(-rainViewerLagMin * time.Minute)
+		}
+	case "ims", "both":
+		rv := frames
+		if frames, err = s.imsRainFrames(from.Add(-2*time.Hour), now, geo); err != nil {
+			return err
+		}
+		s.Log.Info("rain backtest: IMS frames", "frames", len(frames), "took_s", round1(time.Since(start).Seconds()))
+		if source == "both" {
+			return s.printBoth(rv, frames, gauge)
+		}
+		ir := IMSRainRule()
+		for _, r := range rainCandidates() {
+			if r == ir {
+				sc := scoreRain(simulateRain(frames, r), gauge, r)
+				fmt.Println("IMS rule: " + sc.String())
+				s.printRainDetail(frames, gauge, r)
+			}
+		}
+	}
+	fmt.Println("source: " + source)
 	var scores []RainScore
 	for _, r := range rainCandidates() {
 		scores = append(scores, scoreRain(simulateRain(frames, r), gauge, r))
 	}
 	sort.SliceStable(scores, func(i, j int) bool { return rainPoints(scores[i]) > rainPoints(scores[j]) })
-	s.Log.Info("rain backtest", "frames", len(frames), "gauge_rows", len(gauge), "spells", len(rainOnsets(gauge)),
-		"took_s", round1(time.Since(start).Seconds()))
 	def := DefaultRainRule()
 	for _, sc := range scores {
 		if sc.Rule == def {
@@ -1263,6 +1391,127 @@ func (s *Service) RainBacktest(now time.Time) error {
 		}
 	}
 	return nil
+}
+
+// withReports adds reported rain starts to the gauge as a 1 mm reading in
+// the ten minutes after each, unless the gauge was already wet then.
+func withReports(gauge []GaugeRain, starts []time.Time) []GaugeRain {
+	out := append([]GaugeRain(nil), gauge...)
+	for _, at := range starts {
+		end := at.Add(10 * time.Minute)
+		wet := false
+		for _, g := range gauge {
+			if g.MM > 0 && math.Abs(g.At.Sub(end).Minutes()) <= 30 {
+				wet = true
+			}
+		}
+		if !wet {
+			out = append(out, GaugeRain{At: end, MM: 1})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].At.Before(out[j].At) })
+	return out
+}
+
+// mergeRainAlerts is what the live bot sends when both radars raise alerts: the
+// first, then nothing for rainQuiet.
+func mergeRainAlerts(a, b []SimAlert) []SimAlert {
+	all := append(append([]SimAlert(nil), a...), b...)
+	sort.Slice(all, func(i, j int) bool { return all[i].At.Before(all[j].At) })
+	var out []SimAlert
+	for _, x := range all {
+		if n := len(out); n > 0 && x.At.Sub(out[n-1].At) < rainQuiet {
+			continue
+		}
+		out = append(out, x)
+	}
+	return out
+}
+
+// printBoth scores RainViewer (live rule) plus IMS (each candidate) together.
+func (s *Service) printBoth(rv, ims []rainFrame, gauge []GaugeRain) error {
+	def := DefaultRainRule()
+	rvAlerts := simulateRain(rv, def)
+	fmt.Println("source: both (RainViewer live rule + IMS candidate)")
+	fmt.Println("RainViewer alone: " + scoreRain(rvAlerts, gauge, def).String())
+	var scores []RainScore
+	for _, r := range rainCandidates() {
+		sc := scoreRain(mergeRainAlerts(rvAlerts, simulateRain(ims, r)), gauge, r)
+		scores = append(scores, sc)
+	}
+	sort.SliceStable(scores, func(i, j int) bool { return rainPoints(scores[i]) > rainPoints(scores[j]) })
+	ir := IMSRainRule()
+	for i, sc := range scores {
+		if i < 10 || sc.Rule == ir {
+			fmt.Printf("#%d with IMS %s\n", i+1, sc)
+		}
+	}
+	both := mergeRainAlerts(rvAlerts, simulateRain(ims, ir))
+	for _, o := range rainOnsets(gauge) {
+		if !rainHour(o) {
+			continue
+		}
+		warned := "no alert"
+		for _, a := range both {
+			if lead := o.Sub(a.At).Minutes(); lead >= -10 && lead <= 120 {
+				warned = fmt.Sprintf("alert %s, %.0f min ahead", a.At.Format("15:04"), lead)
+				break
+			}
+		}
+		fmt.Printf("  rain %s: %s\n", o.Format("Mon 2 Jan 15:04"), warned)
+	}
+	return nil
+}
+
+// imsRainFrames replays the archived IMS frames for the rain backtest.
+func (s *Service) imsRainFrames(from, to time.Time, geo Geometry) ([]rainFrame, error) {
+	rows, err := s.Store.ListIMSRadarFrames(from, to)
+	if err != nil {
+		return nil, err
+	}
+	frames := make([]rainFrame, 0, len(rows))
+	var prev *Grid
+	var prevAt time.Time
+	for _, r := range rows {
+		at := r.FrameAt.In(s.TZ)
+		f := rainFrame{FrameAt: at, AvailAt: r.FetchedAt.In(s.TZ)}
+		// Frames archived late (a backfill) or stamped oddly: use the usual delay.
+		if d := f.AvailAt.Sub(at); d < 0 || d > 20*time.Minute {
+			f.AvailAt = at.Add(imsPublishMin * time.Minute)
+		}
+		g := s.loadIMSGrid(r.PNGFile)
+		if g != nil {
+			f.MaxDBZ = g.MaxDBZ()
+		}
+		if g != nil && f.MaxDBZ >= rainMotionDBZ {
+			var mo Motion
+			if dt := at.Sub(prevAt).Minutes(); prev != nil && dt > 0 && dt <= 20 {
+				mo = MeasureMotion(prev, g, geo, dt)
+			}
+			mo = rainMotion(mo, prev, g, geo, at.Sub(prevAt).Minutes())
+			f.curves = rainCurves(g, mo, geo)
+			f.Motion = mo
+		}
+		prev, prevAt = g, at
+		frames = append(frames, f)
+	}
+	return frames, nil
+}
+
+// loadIMSGrid reads an archived IMS frame onto the RainViewer tile.
+func (s *Service) loadIMSGrid(rel string) *Grid {
+	if rel == "" || s.ArchiveDir == "" {
+		return nil
+	}
+	body, err := os.ReadFile(filepath.Join(s.ArchiveDir, rel))
+	if err != nil {
+		return nil
+	}
+	g, err := DecodeIMS(body)
+	if err != nil {
+		return nil
+	}
+	return g
 }
 
 // rainPoints ranks rules: a spell warned in time is worth more than a false

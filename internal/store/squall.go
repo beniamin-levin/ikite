@@ -274,6 +274,25 @@ func (s *Store) InsertIMSRadarFrame(f IMSRadarFrame) error {
 	return err
 }
 
+// ListIMSRadarFrames returns the archived IMS frames in [from, to], oldest first.
+func (s *Store) ListIMSRadarFrames(from, to time.Time) ([]IMSRadarFrame, error) {
+	rows, err := s.DB.Query(`SELECT frame_at, fetched_at, source, png_file, bytes FROM squall_ims_frame
+		WHERE frame_at >= ? AND frame_at <= ? ORDER BY frame_at`, from, to)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []IMSRadarFrame
+	for rows.Next() {
+		var f IMSRadarFrame
+		if err := rows.Scan(&f.FrameAt, &f.FetchedAt, &f.Source, &f.PNGFile, &f.Bytes); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
 // LatestIMSRadarFrame returns the newest archived IMS frame, or nil.
 func (s *Store) LatestIMSRadarFrame() (*IMSRadarFrame, error) {
 	var f IMSRadarFrame

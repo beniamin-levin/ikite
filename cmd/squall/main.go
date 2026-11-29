@@ -24,6 +24,8 @@ func main() {
 	dryTune := flag.Bool("dry-tune", false, "replay the tuning window and re-fit the rules without saving or sending anything; log the cost")
 	rainBacktest := flag.Bool("rain-backtest", false, "replay the radar archive with every candidate rain rule against the rain gauge; print the scores")
 	rainTimeline := flag.String("rain-timeline", "", "print the rain forecast of every radar frame between two local times (2006-01-02T15:04,2006-01-02T15:04) and the gauge")
+	rainSource := flag.String("rain-source", "rv", "with -rain-backtest: rv (RainViewer as live), rv-lag (RainViewer read 10 min earlier) or ims (IMS radar)")
+	rainExtra := flag.String("rain-extra", "", "with -rain-backtest: comma-separated local rain starts (2006-01-02T15:04) not yet in rain_report")
 	rainSave := flag.Bool("rain-save", false, "with -rain-timeline: also store each frame's forecast in rain_cast")
 	flag.Parse()
 
@@ -93,7 +95,7 @@ func main() {
 		return
 	}
 	if *rainBacktest {
-		if err := svc.RainBacktest(time.Now()); err != nil {
+		if err := svc.RainBacktest(time.Now(), *rainSource, rainExtraTimes(*rainExtra, cfg.Timezone)); err != nil {
 			log.Error("rain backtest", "err", err)
 			os.Exit(1)
 		}
@@ -110,4 +112,14 @@ func main() {
 		log.Error("squall run", "err", err)
 		os.Exit(1)
 	}
+}
+
+func rainExtraTimes(v string, tz *time.Location) []time.Time {
+	var out []time.Time
+	for _, p := range strings.Split(v, ",") {
+		if t, err := time.ParseInLocation("2006-01-02T15:04", strings.TrimSpace(p), tz); err == nil {
+			out = append(out, t)
+		}
+	}
+	return out
 }
