@@ -458,3 +458,18 @@ func TestSimulatePopNeedsNewRain(t *testing.T) {
 		t.Fatalf("old rain alerted: %v", got)
 	}
 }
+
+func TestRainStatusTextShowsBothRadars(t *testing.T) {
+	now := at(14, 35, 0)
+	ims := &store.RainCast{FrameAt: at(14, 25, 0), StartMin: ptr(0.0), EndMin: ptr(30.0), PeakMMH: ptr(49.0), TotalMM: ptr(12.0), Scale: 1}
+	rv := &store.RainCast{FrameAt: at(14, 30, 0), Scale: 0.84}
+	got := rainStatusText(ims, rv, now, tz)
+	for _, want := range []string{"IMS: Raining now, until about 14:55.", "(frame 14:25)", "\nRainViewer: No rain heading for the spot in the next 3 hours (frame 14:30)."} {
+		if !strings.Contains(got, want) {
+			t.Errorf("status lacks %q:\n%s", want, got)
+		}
+	}
+	if got := rainStatusText(nil, rv, now, tz); !strings.HasPrefix(got, "IMS: No radar forecast yet.") {
+		t.Error(got)
+	}
+}

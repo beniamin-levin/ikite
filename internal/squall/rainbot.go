@@ -219,11 +219,11 @@ func (s *Service) handleRainReply(u telegram.Update, now time.Time) string {
 	case "help":
 		return rainHelp
 	case "status":
-		c, err := s.Store.LatestRainCast()
+		txt, err := s.RainStatusNow(now)
 		if err != nil {
 			return "Could not read the forecast: " + err.Error()
 		}
-		return RainStatus(c, now, s.TZ) + "\n" + rainPageURL
+		return txt
 	}
 	if _, err := s.Store.InsertRainReport(store.RainReport{Kind: r.Kind, At: r.At, ReceivedAt: now, Source: "telegram", Text: truncate(u.Text, 250)}); err != nil {
 		return "Could not save that: " + err.Error()
@@ -437,6 +437,25 @@ func (s *Service) rainDailyTune(now time.Time) error {
 	return err
 }
 
+// RainStatusNow is the rain bot's reply to "status".
+func (s *Service) RainStatusNow(now time.Time) (string, error) {
+	ims, err := s.Store.LatestIMSRainCast()
+	if err != nil {
+		return "", err
+	}
+	rv, err := s.Store.LatestRainCast()
+	if err != nil {
+		return "", err
+	}
+	return rainStatusText(ims, rv, now.In(s.TZ), s.TZ) + "\n" + rainPageURL, nil
+}
+
+// rainStatusText is the "status" reply: the IMS forecast (usually the first
+// to see rain) and the RainViewer one.
+func rainStatusText(ims, rv *store.RainCast, now time.Time, tz *time.Location) string {
+	return "IMS: " + RainStatus(ims, now, tz) + "\nRainViewer: " + RainStatus(rv, now, tz)
+}
+
 // RainStatus describes a stored forecast in one or two lines.
 func RainStatus(c *store.RainCast, now time.Time, tz *time.Location) string {
 	if c == nil {
@@ -448,7 +467,7 @@ func RainStatus(c *store.RainCast, now time.Time, tz *time.Location) string {
 		return fmt.Sprintf("The radar forecast is old (last frame %s).", frame.Format("15:04"))
 	}
 	if c.StartMin == nil {
-		return fmt.Sprintf("No rain heading for the spot in the next 3 hours (radar %s).", frame.Format("15:04"))
+		return fmt.Sprintf("No rain heading for the spot in the next 3 hours (frame %s).", frame.Format("15:04"))
 	}
 	k := c.Scale
 	start := frame.Add(minutes(*c.StartMin * k))
@@ -467,7 +486,7 @@ func RainStatus(c *store.RainCast, now time.Time, tz *time.Location) string {
 	if c.PeakMMH != nil && c.TotalMM != nil {
 		fmt.Fprintf(&b, "\n%s, up to %s mm/h; about %s mm in all.", strengthWord(*c.PeakMMH), mmText(*c.PeakMMH), mmText(*c.TotalMM*k))
 	}
-	fmt.Fprintf(&b, " (radar %s)", frame.Format("15:04"))
+	fmt.Fprintf(&b, " (frame %s)", frame.Format("15:04"))
 	return b.String()
 }
 

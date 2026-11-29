@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 	"strings"
@@ -27,6 +28,7 @@ func main() {
 	rainSource := flag.String("rain-source", "rv", "with -rain-backtest: rv (RainViewer as live), rv-lag (RainViewer read 10 min earlier) or ims (IMS radar)")
 	rainExtra := flag.String("rain-extra", "", "with -rain-backtest: comma-separated local rain starts (2006-01-02T15:04) not yet in rain_report")
 	rainSave := flag.Bool("rain-save", false, "with -rain-timeline: also store each frame's forecast in rain_cast")
+	rainStatus := flag.Bool("rain-status", false, "print the rain bot's reply to \"status\" and exit; sends nothing")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -92,6 +94,15 @@ func main() {
 			log.Error("rain timeline", "err", err)
 			os.Exit(1)
 		}
+		return
+	}
+	if *rainStatus {
+		txt, err := svc.RainStatusNow(time.Now())
+		if err != nil {
+			log.Error("rain status", "err", err)
+			os.Exit(1)
+		}
+		fmt.Println(txt)
 		return
 	}
 	if *rainBacktest {
