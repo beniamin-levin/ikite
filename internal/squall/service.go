@@ -180,10 +180,17 @@ func (s *Service) radarStep(now time.Time, p Params) error {
 			return err
 		}
 		rc := RainNowcast(g, rainMotion(mo, prev, g, geo, at.Sub(prevAt).Minutes()), rule, geo)
-		if rc.Raining() {
+		// RainViewer's rain over the spot no longer blocks the alerts while the
+		// IMS radar is up: its light echoes blocked the 1 Dec 06:30 rain, and
+		// counting only IMS rain and Ben's reports warned 7 of 11 replayed
+		// spells against 5, with no more false alarms.
+		if rc.Raining() && s.imsStale(at) {
 			if err := s.setWet(at); err != nil {
 				return err
 			}
+		}
+		if now.Sub(at) <= 25*time.Minute {
+			s.ensShadow(false, at, now, g, rc.Raining())
 		}
 		confirmed := confirms(lastAt, lastETA, at, rc.ETAMin)
 		lastAt, lastETA = at, rc.ETAMin
@@ -216,8 +223,8 @@ func (s *Service) radarStep(now time.Time, p Params) error {
 	return s.rainAlert(now, newest.FrameAt, newestRain.Scaled(scale), rule, newestConfirmed)
 }
 
-// setWet records that a radar showed rain over the spot at `at`; the newest
-// time from either radar wins.
+// setWet records that rain was over the spot at `at` (the IMS radar, a
+// report, or RainViewer while IMS is down); the newest time wins.
 func (s *Service) setWet(at time.Time) error {
 	if wet, _ := s.Store.GetSetting(rainWetKey); wet >= at.Format(time.DateTime) {
 		return nil
@@ -275,6 +282,9 @@ func (s *Service) imsRainStep(now time.Time) error {
 			if err := s.setWet(at); err != nil {
 				return err
 			}
+		}
+		if now.Sub(at) <= 25*time.Minute {
+			s.ensShadow(true, at, now, g, rc.Raining())
 		}
 		newestConfirmed = confirms(lastAt, lastETA, at, rc.ETAMin)
 		lastAt, lastETA = at, rc.ETAMin
@@ -1317,6 +1327,9 @@ func (s *Service) RainBacktest(now time.Time, source string, extra []time.Time) 
 		}
 	}
 	raw := gauge
+	if source == "ens" {
+		return s.ensBacktest(rows, from, now, raw, extra)
+	}
 	geo := s.geo()
 	frames := make([]rainFrame, 0, len(rows))
 	var prev *Grid

@@ -25,7 +25,7 @@ func main() {
 	dryTune := flag.Bool("dry-tune", false, "replay the tuning window and re-fit the rules without saving or sending anything; log the cost")
 	rainBacktest := flag.Bool("rain-backtest", false, "replay the radar archive with every candidate rain rule against the rain gauge; print the scores")
 	rainTimeline := flag.String("rain-timeline", "", "print the rain forecast of every radar frame between two local times (2006-01-02T15:04,2006-01-02T15:04) and the gauge")
-	rainSource := flag.String("rain-source", "rv", "with -rain-backtest: rv (RainViewer as live), rv-lag (RainViewer read 10 min earlier) or ims (IMS radar)")
+	rainSource := flag.String("rain-source", "rv", "with -rain-backtest: rv (RainViewer as live), rv-lag (RainViewer read 10 min earlier), ims (IMS radar), both, or ens (both radars on one timeline: wet-rule fix, fine motion, motion ensemble)")
 	rainExtra := flag.String("rain-extra", "", "with -rain-backtest: comma-separated local rain starts (2006-01-02T15:04) not yet in rain_report")
 	rainSave := flag.Bool("rain-save", false, "with -rain-timeline: also store each frame's forecast in rain_cast")
 	rainStatus := flag.Bool("rain-status", false, "print the rain bot's reply to \"status\" and exit; sends nothing")
