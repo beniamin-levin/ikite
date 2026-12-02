@@ -50,8 +50,11 @@ type Service struct {
 	// alerts go to TG and no replies are read.
 	RainTG     *telegram.Client
 	ArchiveDir string
-	TZ         *time.Location
-	Target     Target
+	// IMSData reads the raw radar scans from the IMS data server; nil leaves
+	// the IMS rain step on the web images.
+	IMSData *IMSData
+	TZ      *time.Location
+	Target  Target
 	// Translate turns IMS's Hebrew warning details into English; nil leaves
 	// them out (messages are English only).
 	Translate interface {
@@ -100,10 +103,20 @@ func (s *Service) Run(now time.Time) error {
 	if err := s.imsWarningStep(now); err != nil {
 		s.Log.Warn("squall ims warnings", "err", err) // a missed IMS fetch is retried next minute
 	}
-	if n, err := s.archiveIMSRadar(now); err != nil {
-		s.Log.Warn("squall ims radar archive", "err", err) // a missed IMS fetch is retried in a few minutes
+	// The raw scans from the IMS data server first; the web images only while
+	// those are missing or stale.
+	n, fresh, err := s.archiveIMSRaw(now)
+	if err != nil {
+		s.Log.Warn("squall ims raw radar", "err", err) // retried next minute; the web images stand in
 	} else if n > 0 {
-		s.Log.Info("squall ims radar archived", "frames", n)
+		s.Log.Info("squall ims raw radar archived", "frames", n)
+	}
+	if !fresh {
+		if n, err := s.archiveIMSRadar(now); err != nil {
+			s.Log.Warn("squall ims radar archive", "err", err) // a missed IMS fetch is retried in a few minutes
+		} else if n > 0 {
+			s.Log.Info("squall ims radar archived", "frames", n)
+		}
 	}
 	if err := s.imsRainStep(now); err != nil {
 		s.Log.Warn("squall ims rain", "err", err) // RainViewer still covers the rain alerts
@@ -1535,6 +1548,13 @@ func (s *Service) imsRainFrames(from, to time.Time, geo Geometry) ([]rainFrame, 
 func (s *Service) loadIMSGrid(rel string) *Grid {
 	if rel == "" || s.ArchiveDir == "" {
 		return nil
+	}
+	if strings.HasSuffix(rel, ".h5") {
+		g, err := DecodeIMSRaw(filepath.Join(s.ArchiveDir, rel))
+		if err != nil {
+			return nil
+		}
+		return g
 	}
 	body, err := os.ReadFile(filepath.Join(s.ArchiveDir, rel))
 	if err != nil {

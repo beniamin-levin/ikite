@@ -34,6 +34,9 @@ type Config struct {
 	TelegramRainToken  string
 	TelegramRainChatID string
 	SquallArchiveDir   string
+	// The IMS data server login (raw radar scans), from IMS on 2 Dec 2026.
+	IMSDataUser string
+	IMSDataPass string
 
 	AlertStartHour int
 	AlertEndHour   int
@@ -86,6 +89,8 @@ func Load() (*Config, error) {
 		TelegramRainToken:   os.Getenv("TELEGRAM_RAIN_TOKEN"),
 		TelegramRainChatID:  os.Getenv("TELEGRAM_RAIN_CHAT_ID"),
 		SquallArchiveDir:    getenv("SQUALL_ARCHIVE_DIR", "/var/lib/ikite-go/radar"),
+		IMSDataUser:         os.Getenv("IMS_DATA_USER"),
+		IMSDataPass:         os.Getenv("IMS_DATA_PASS"),
 		AlertStartHour:      getenvInt("ALERT_START_HOUR", 8),
 		AlertEndHour:        getenvInt("ALERT_END_HOUR", 17),
 		KYCollectStart:      getenvInt("KY_COLLECT_START_HOUR", 9),

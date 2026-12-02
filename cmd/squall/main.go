@@ -60,6 +60,7 @@ func main() {
 		TG:         tg,
 		RainTG:     rainTG,
 		ArchiveDir: cfg.SquallArchiveDir,
+		IMSData:    squall.NewIMSData(cfg.IMSDataUser, cfg.IMSDataPass),
 		TZ:         cfg.Timezone,
 		Target:     squall.KiryatHaim,
 		Translate:  translate.New(),
